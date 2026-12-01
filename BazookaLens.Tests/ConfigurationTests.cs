@@ -14,6 +14,7 @@ public sealed class ConfigurationTests
 
         Assert.Equal(0, config.Version);
         Assert.Equal(2.0, config.Scale);
+        Assert.Equal(0, config.ExtraWaitFrames);
         Assert.False(config.RegionEnabled);
         Assert.Null(config.Region);
         Assert.Null(config.SaveDirectory);
@@ -22,6 +23,10 @@ public sealed class ConfigurationTests
         Assert.Equal(GuideMode.RuleOfThirds, config.GuideMode);
         Assert.Equal(3, config.GridRows);
         Assert.Equal(3, config.GridColumns);
+        Assert.True(config.ShowCaptureProgressHud);
+        Assert.True(config.EnableShutterFlash);
+        Assert.True(config.EnableShutterSound);
+        Assert.True(config.ShowCompletionToast);
     }
 
     [Fact]
@@ -62,6 +67,7 @@ public sealed class ConfigurationTests
         var config = new Configuration
         {
             Scale = 1.5,
+            ExtraWaitFrames = 37,
             RegionEnabled = true,
             Region = new(10, 20, 300, 200),
             SaveDirectory = @"D:\shots",
@@ -70,12 +76,17 @@ public sealed class ConfigurationTests
             GuideMode = GuideMode.Grid,
             GridRows = 4,
             GridColumns = 5,
+            ShowCaptureProgressHud = false,
+            EnableShutterFlash = false,
+            EnableShutterSound = false,
+            ShowCompletionToast = false,
         };
 
         var json = JsonSerializer.Serialize(config);
         var roundTrip = JsonSerializer.Deserialize<Configuration>(json)!;
 
         Assert.Equal(config.Scale, roundTrip.Scale);
+        Assert.Equal(config.ExtraWaitFrames, roundTrip.ExtraWaitFrames);
         Assert.Equal(config.RegionEnabled, roundTrip.RegionEnabled);
         Assert.Equal(config.Region, roundTrip.Region);
         Assert.Equal(config.SaveDirectory, roundTrip.SaveDirectory);
@@ -85,5 +96,19 @@ public sealed class ConfigurationTests
         Assert.Equal(config.GuideMode, roundTrip.GuideMode);
         Assert.Equal(config.GridRows, roundTrip.GridRows);
         Assert.Equal(config.GridColumns, roundTrip.GridColumns);
+        Assert.Equal(config.ShowCaptureProgressHud, roundTrip.ShowCaptureProgressHud);
+        Assert.Equal(config.EnableShutterFlash, roundTrip.EnableShutterFlash);
+        Assert.Equal(config.EnableShutterSound, roundTrip.EnableShutterSound);
+        Assert.Equal(config.ShowCompletionToast, roundTrip.ShowCompletionToast);
+    }
+
+    [Theory]
+    [InlineData(-1, 0)]
+    [InlineData(99999, 3600)]
+    public void ExtraWaitFramesAreBounded(int input, int expected)
+    {
+        var config = new Configuration { ExtraWaitFrames = input };
+        config.Sanitize();
+        Assert.Equal(expected, config.ExtraWaitFrames);
     }
 }

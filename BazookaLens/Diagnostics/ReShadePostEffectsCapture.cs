@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -56,14 +57,249 @@ internal sealed class ReShadePostEffectsTextureSizeMismatchException : Exception
 
 internal sealed class ReShadePostEffectsCaptureRequest
 {
+    private readonly object gate = new();
+    private readonly ReShadeCaptureReadiness? readiness;
+    private readonly int cleanCaptureFrames;
+    private readonly Action<ReShadeReadinessSnapshot>? onReadinessUpdated;
+    private readonly Action<bool>? onCleanCaptureGateChanged;
     private readonly TaskCompletionSource<D3D11ShaderResourceTextureWrap> completion =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ReShadePostEffectsCaptureTimeoutDiagnostics timeoutDiagnostics = new();
 
-    public ReShadePostEffectsCaptureRequest(CaptureRegion? region, ReShadePostEffectsCaptureTarget? expectedTexture)
+    private D3D11ShaderResourceTextureWrap? candidate;
+    private readonly Dictionary<ReShadeDofState, ReShadeFocusReadback> candidateSamples = [];
+    private bool inCleanCaptureGate;
+    private int cleanFramesObserved;
+    private bool loggedInitialProfile;
+    private TimeSpan lastDiagnosticLogAt = TimeSpan.MinValue;
+
+    public ReShadePostEffectsCaptureRequest(
+        CaptureRegion? region,
+        ReShadePostEffectsCaptureTarget? expectedTexture,
+        bool waitForReadiness = false,
+        int extraFrames = 0,
+        nint expectedWindow = 0,
+        bool unchangedResolution = false,
+        int cleanCaptureFrames = 0,
+        Action<ReShadeReadinessSnapshot>? onReadinessUpdated = null,
+        Action<bool>? onCleanCaptureGateChanged = null)
     {
         this.Region = region;
         this.ExpectedTexture = expectedTexture;
+        this.ExpectedWindow = expectedWindow;
+        this.readiness = waitForReadiness ? new ReShadeCaptureReadiness(extraFrames, unchangedResolution) : null;
+        this.cleanCaptureFrames = Math.Max(0, cleanCaptureFrames);
+        this.onReadinessUpdated = onReadinessUpdated;
+        this.onCleanCaptureGateChanged = onCleanCaptureGateChanged;
+    }
+
+    public nint ExpectedWindow { get; }
+
+    public int CleanCaptureFrames => this.cleanCaptureFrames;
+
+    internal bool InCleanCaptureGate
+    {
+        get
+        {
+            lock (this.gate)
+                return this.inCleanCaptureGate;
+        }
+    }
+
+    internal ReShadeReadinessSnapshot? LastReadinessSnapshot
+    {
+        get
+        {
+            lock (this.gate)
+                return this.readiness?.Snapshot;
+        }
+    }
+
+    internal bool TryMarkInitialProfileLogged()
+    {
+        lock (this.gate)
+        {
+            if (this.loggedInitialProfile)
+                return false;
+            this.loggedInitialProfile = true;
+            return true;
+        }
+    }
+
+    internal bool TryMarkPeriodicDiagnosticLog(TimeSpan now, TimeSpan interval)
+    {
+        lock (this.gate)
+        {
+            if (this.lastDiagnosticLogAt != TimeSpan.MinValue && now - this.lastDiagnosticLogAt < interval)
+                return false;
+            this.lastDiagnosticLogAt = now;
+            return true;
+        }
+    }
+
+    public void Invalidate(nint runtime, TimeSpan now)
+    {
+        bool resetGate;
+        lock (this.gate)
+        {
+            if (this.readiness is { Runtime: not 0 } && this.readiness.Runtime != runtime)
+                return;
+            this.InvalidateLocked(runtime, now, out resetGate);
+        }
+
+        if (resetGate)
+            this.onCleanCaptureGateChanged?.Invoke(false);
+    }
+
+    private void InvalidateLocked(nint runtime, TimeSpan now, out bool resetGate)
+    {
+        this.DiscardCandidate();
+        this.readiness?.Invalidate(runtime, now);
+        resetGate = this.inCleanCaptureGate;
+        this.inCleanCaptureGate = false;
+        this.cleanFramesObserved = 0;
+    }
+
+    // The copy and all final focus samples are submitted from one FinishEffects
+    // callback. Later callbacks can publish only that retained copy.
+    public bool ObserveFrame(nint runtime, TimeSpan now, Func<ReShadeDofProfile> readProfile,
+        Func<D3D11ShaderResourceTextureWrap?> copyFrame) =>
+        this.ObserveFrame(runtime, now, readProfile, copyFrame, sampleFocus: null);
+
+    internal bool ObserveFrame(nint runtime, TimeSpan now, Func<ReShadeDofProfile> readProfile,
+        Func<D3D11ShaderResourceTextureWrap?> copyFrame, Func<ReShadeDofState, float?>? sampleFocus)
+    {
+        ReShadeReadinessSnapshot? readinessSnapshot = null;
+        bool? cleanGateChange = null;
+        try
+        {
+            lock (this.gate)
+            {
+                if (this.Task.IsCompleted || (this.readiness is { Runtime: not 0 } && this.readiness.Runtime != runtime))
+                    return false;
+                var profile = readProfile();
+                if (this.candidate is not null)
+                {
+                    if (this.readiness!.MatchesProfile(runtime, profile))
+                        return this.PollCandidateLocked(runtime, now, out cleanGateChange);
+                    this.InvalidateLocked(runtime, now, out var resetGate);
+                    if (resetGate)
+                        cleanGateChange = false;
+                }
+                if (this.readiness is not null)
+                {
+                    var sample = sampleFocus ?? this.readiness.SampleFocus;
+                    var ready = this.readiness.Observe(runtime, now, profile, sample);
+                    readinessSnapshot = this.readiness.Snapshot;
+                    if (this.cleanCaptureFrames > 0)
+                    {
+                        if (!this.inCleanCaptureGate)
+                        {
+                            if (!ready)
+                                return false;
+
+                            this.inCleanCaptureGate = true;
+                            this.cleanFramesObserved = 0;
+                            cleanGateChange = true;
+                            return false;
+                        }
+
+                        if (!this.readiness.IsDelayMet)
+                        {
+                            this.inCleanCaptureGate = false;
+                            this.cleanFramesObserved = 0;
+                            cleanGateChange = false;
+                            return false;
+                        }
+
+                        this.cleanFramesObserved++;
+                        if (this.cleanFramesObserved < this.cleanCaptureFrames)
+                            return false;
+                    }
+                    else if (!ready)
+                    {
+                        return false;
+                    }
+                }
+                else if (this.cleanCaptureFrames > 0)
+                {
+                    if (!this.inCleanCaptureGate)
+                    {
+                        this.inCleanCaptureGate = true;
+                        this.cleanFramesObserved = 0;
+                        cleanGateChange = true;
+                        return false;
+                    }
+                    this.cleanFramesObserved++;
+                    if (this.cleanFramesObserved < this.cleanCaptureFrames)
+                        return false;
+                }
+                this.candidate = copyFrame();
+                if (this.candidate is null)
+                {
+                    this.InvalidateLocked(runtime, now, out var resetGate);
+                    if (resetGate)
+                        cleanGateChange = false;
+                    return false;
+                }
+                if (this.readiness is not null)
+                {
+                    foreach (var effect in profile.Effects)
+                    {
+                        var readback = new ReShadeFocusReadback();
+                        this.candidateSamples.Add(effect, readback);
+                        readback.Queue(effect.FocusView);
+                    }
+                    if (this.candidateSamples.Count > 0)
+                        return false; // Poll this frame's samples on subsequent callbacks.
+                }
+                return this.PollCandidateLocked(runtime, now, out cleanGateChange);
+            }
+        }
+        finally
+        {
+            if (readinessSnapshot is { } snap)
+                this.onReadinessUpdated?.Invoke(snap);
+            if (cleanGateChange is { } hide)
+                this.onCleanCaptureGateChanged?.Invoke(hide);
+        }
+    }
+
+    private bool PollCandidateLocked(nint runtime, TimeSpan now, out bool? cleanGateChange)
+    {
+        cleanGateChange = null;
+        foreach (var (effect, readback) in this.candidateSamples.ToArray())
+        {
+            if (readback.Poll() is not { } focus)
+                continue;
+            if (!this.readiness!.AcceptsCapturedFocus(effect, focus))
+            {
+                this.InvalidateLocked(runtime, now, out var resetGate);
+                if (resetGate)
+                    cleanGateChange = false;
+                return false;
+            }
+            this.candidateSamples.Remove(effect);
+            readback.Dispose();
+        }
+        if (this.candidateSamples.Count != 0)
+            return false;
+        if (!this.completion.TrySetResult(this.candidate!))
+        {
+            this.DiscardCandidate();
+            return false;
+        }
+        this.candidate = null; // Ownership transferred to the waiter.
+        return true;
+    }
+
+    private void DiscardCandidate()
+    {
+        this.candidate?.Dispose();
+        this.candidate = null;
+        foreach (var readback in this.candidateSamples.Values)
+            readback.Dispose();
+        this.candidateSamples.Clear();
     }
 
     public CaptureRegion? Region { get; }
@@ -77,11 +313,6 @@ internal sealed class ReShadePostEffectsCaptureRequest
         return this.timeoutDiagnostics.RecordTextureSizeMismatch(actualWidth, actualHeight);
     }
 
-    public bool TryComplete(D3D11ShaderResourceTextureWrap texture)
-    {
-        return this.completion.TrySetResult(texture);
-    }
-
     public bool TrySetException(Exception exception)
     {
         return this.completion.TrySetException(exception);
@@ -89,7 +320,8 @@ internal sealed class ReShadePostEffectsCaptureRequest
 
     public bool TryCancel()
     {
-        return this.completion.TrySetCanceled();
+        lock (this.gate)
+            return this.completion.TrySetCanceled();
     }
 
     public async Task<D3D11ShaderResourceTextureWrap> WaitAsync(
@@ -99,26 +331,60 @@ internal sealed class ReShadePostEffectsCaptureRequest
     {
         try
         {
-            var timeoutTask = System.Threading.Tasks.Task.Delay(timeout, cancellationToken);
-            var completed = await System.Threading.Tasks.Task.WhenAny(this.Task, timeoutTask).ConfigureAwait(false);
-            if (completed == this.Task)
-                return await this.Task.ConfigureAwait(false);
-
-            clearPending();
+            var started = Stopwatch.GetElapsedTime(0);
+            while (true)
+            {
+                TimeSpan remaining;
+                lock (this.gate)
+                {
+                    var progress = this.readiness?.LastProgress ?? TimeSpan.Zero;
+                    var lastActivity = progress > started ? progress : started;
+                    remaining = timeout - (Stopwatch.GetElapsedTime(0) - lastActivity);
+                    if (remaining <= TimeSpan.Zero && !this.Task.IsCompleted)
+                    {
+                        this.TryCancel();
+                        break;
+                    }
+                }
+                try
+                {
+                    return await this.Task.WaitAsync(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, cancellationToken).ConfigureAwait(false);
+                }
+                catch (TimeoutException)
+                {
+                    if (this.Task.IsCompleted)
+                        return await this.Task.ConfigureAwait(false);
+                    // Recompute the remaining inactivity allowance at the new frame rate.
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    if (!this.TryCancel() && this.Task.IsCompletedSuccessfully)
+                        return await this.Task.ConfigureAwait(false);
+                    throw;
+                }
+            }
             cancellationToken.ThrowIfCancellationRequested();
-            this.TryCancel();
             throw new TimeoutException(this.BuildTimeoutMessage(timeout));
         }
-        catch
+        finally
         {
             clearPending();
-            throw;
+            lock (this.gate)
+            {
+                this.inCleanCaptureGate = false;
+                this.cleanFramesObserved = 0;
+                this.DiscardCandidate();
+                this.readiness?.Dispose();
+            }
+            this.onCleanCaptureGateChanged?.Invoke(false);
         }
     }
 
     private string BuildTimeoutMessage(TimeSpan timeout)
     {
-        return this.timeoutDiagnostics.BuildTimeoutMessage(timeout, this.ExpectedTexture);
+        lock (this.gate)
+            return this.timeoutDiagnostics.BuildTimeoutMessage(timeout, this.ExpectedTexture) +
+                (this.readiness is null ? string.Empty : $" {this.readiness.Reason}. No image was saved.");
     }
 }
 
@@ -137,7 +403,7 @@ internal sealed class ReShadePostEffectsCaptureTimeoutDiagnostics
 
     public string BuildTimeoutMessage(TimeSpan timeout, ReShadePostEffectsCaptureTarget? expectedTexture)
     {
-        var message = $"Timed out waiting for ReShadeFinishEffects post-effects capture after {timeout.TotalMilliseconds:0} ms.";
+        var message = $"Timed out waiting for ReShadeFinishEffects post-effects capture after {timeout.TotalMilliseconds:0} ms without progress.";
         var skippedCount = Interlocked.Read(ref this.textureSizeMismatchCount);
         if (skippedCount <= 0)
             return message;
@@ -156,6 +422,20 @@ internal readonly record struct ReShadePostEffectsCaptureSkip(
 
 internal static unsafe class ReShadePostEffectsTextureCopier
 {
+    public static (uint Width, uint Height) GetDimensions(ulong renderTargetViewHandle)
+    {
+        if (renderTargetViewHandle == 0)
+            throw new InvalidOperationException("ReShade finish-effects render target view handle was zero.");
+        using var resource = default(ComPtr<ID3D11Resource>);
+        ((ID3D11RenderTargetView*)renderTargetViewHandle)->GetResource(resource.GetAddressOf());
+        using var texture = default(ComPtr<ID3D11Texture2D>);
+        if (resource.Get() is null || resource.As(&texture).FAILED)
+            throw new InvalidOperationException("ReShade output is not a D3D11 texture.");
+        D3D11_TEXTURE2D_DESC desc;
+        texture.Get()->GetDesc(&desc);
+        return (desc.Width, desc.Height);
+    }
+
     public static ReShadePostEffectsTextureCopyResult CopyToShaderResourceTexture(
         ulong renderTargetViewHandle,
         CaptureRegion? requestedRegion,

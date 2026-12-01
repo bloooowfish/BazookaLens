@@ -71,4 +71,13 @@ public sealed class CaptureSettingsProviderTests
 
         Assert.Equal(CaptureImageFormat.Bmp, settings.ImageFormat);
     }
+
+    [Fact]
+    public void AdditionalWaitIsSnapshottedForTheShot()
+    {
+        var config = new Configuration { ExtraWaitFrames = 42 };
+        var options = new CaptureSettingsProvider(config).CreateShootOptions(null);
+        config.ExtraWaitFrames = 100;
+        Assert.Equal(42, options.ExtraWaitFrames);
+    }
 }

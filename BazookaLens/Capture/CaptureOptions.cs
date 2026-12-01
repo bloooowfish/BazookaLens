@@ -4,4 +4,5 @@ internal sealed record CaptureOptions(
     CaptureTiming Timing,
     bool HideGameUi,
     CaptureRegion? Region,
-    double Scale = 1.0);
+    double Scale = 1.0,
+    int ExtraWaitFrames = 0);

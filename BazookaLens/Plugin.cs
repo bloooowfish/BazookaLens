@@ -57,13 +57,17 @@ public sealed class Plugin : IDalamudPlugin
     private readonly Configuration configuration;
     private readonly CaptureSettingsProvider captureSettingsProvider;
     private readonly CaptureUiState captureUiState = new();
+    private readonly CaptureProgressState captureProgressState = new();
+    private readonly ShutterSoundService shutterSoundService = new();
     private readonly OwnUiSuppressionController ownUiSuppressionController = new();
     private readonly CaptureRequestService captureRequestService;
     private readonly CapturePathService pathService;
     private readonly HotkeyService hotkeyService;
     private readonly BazookaLensWindow mainWindow;
     private readonly RegionOverlayWindow regionOverlayWindow;
+    private readonly FramingPreviewOverlayWindow framingPreviewOverlayWindow;
     private readonly ShortcutCaptureOverlayWindow shortcutCaptureOverlayWindow;
+    private readonly CaptureFeedbackOverlayWindow captureFeedbackOverlayWindow;
 
     public Plugin()
     {
@@ -100,31 +104,55 @@ public sealed class Plugin : IDalamudPlugin
         var viewportCaptureService = new ViewportCaptureService(encoderService, this.pathService);
         var uiVisibilityController = new UiVisibilityController();
 
-        this.captureCoordinator = new CaptureCoordinator(viewportCaptureService, uiVisibilityController, resizeProbeService, this.reShadeEventBridge);
+        this.captureCoordinator = new CaptureCoordinator(
+            viewportCaptureService,
+            uiVisibilityController,
+            resizeProbeService,
+            this.reShadeEventBridge,
+            progressState: this.captureProgressState,
+            onShutterCaptured: () => this.shutterSoundService.PlayIfEnabled(this.configuration.EnableShutterSound),
+            isProgressHudEnabled: () => this.configuration.ShowCaptureProgressHud);
         this.regionOverlayWindow = new RegionOverlayWindow(this.configuration, this.ownUiSuppressionController);
+        this.framingPreviewOverlayWindow = new FramingPreviewOverlayWindow(
+            this.configuration,
+            this.ownUiSuppressionController,
+            this.regionOverlayWindow);
         this.captureRequestService = new CaptureRequestService(
             this.captureSettingsProvider,
             this.captureCoordinator,
             this.ownUiSuppressionController,
             this.captureUiState,
-            closeRegionEditorForCapture: this.regionOverlayWindow.CloseEditorForCapture);
+            closeRegionEditorForCapture: this.regionOverlayWindow.CloseEditorForCapture,
+            progressState: this.captureProgressState,
+            enterFeedbackVisibilityScope: () => UiBuilderVisibilityPolicy.EnterCaptureFeedbackVisibilityScope(PluginInterface.UiBuilder));
         this.shortcutCaptureOverlayWindow = new ShortcutCaptureOverlayWindow(
             this.configuration,
             this.ownUiSuppressionController,
             this.captureUiState);
+        this.captureFeedbackOverlayWindow = new CaptureFeedbackOverlayWindow(
+            this.captureProgressState,
+            () => this.configuration.ShowCaptureProgressHud,
+            () => this.configuration.EnableShutterFlash,
+            () => this.configuration.ShowCompletionToast);
         this.mainWindow = new BazookaLensWindow(
             this.configuration,
             this.RunGuiCaptureAsync,
             this.captureUiState,
             this.pathService,
             this.regionOverlayWindow,
-            this.shortcutCaptureOverlayWindow);
+            this.shortcutCaptureOverlayWindow,
+            this.framingPreviewOverlayWindow,
+            () => this.reShadeEventBridge.GetUiStatus(),
+            testShutterSound: () => this.shutterSoundService.TryPlayNativeShutterSound());
 
         this.windowSystem.AddWindow(this.mainWindow);
         this.windowSystem.AddWindow(this.shortcutCaptureOverlayWindow);
         this.windowSystem.AddWindow(this.regionOverlayWindow);
+        this.windowSystem.AddWindow(this.framingPreviewOverlayWindow);
+        this.windowSystem.AddWindow(this.captureFeedbackOverlayWindow);
         this.ownUiSuppressionController.Register(this.mainWindow);
         this.ownUiSuppressionController.Register(this.regionOverlayWindow);
+        this.ownUiSuppressionController.Register(this.framingPreviewOverlayWindow);
         this.ownUiSuppressionController.Register(this.shortcutCaptureOverlayWindow);
         PluginInterface.UiBuilder.Draw += this.windowSystem.Draw;
         PluginInterface.UiBuilder.OpenMainUi += this.ToggleMainUi;
@@ -178,8 +206,8 @@ public sealed class Plugin : IDalamudPlugin
             var output = await this.captureRequestService
                 .CaptureFromConfiguredSettingsAsync(null, requireInteractiveAvailability, this.unloadCts.Token)
                 .ConfigureAwait(false);
-            PluginServices.ChatGui.Print($"Bazooka Lens: saved {Path.GetFileName(output)}.");
-            PluginServices.Log.Information("{CaptureSource} capture saved: {Path}", source, output);
+            PluginServices.ChatGui.Print($"Bazooka Lens: {output.Message}");
+            PluginServices.Log.Information("{CaptureSource} capture saved: {Path}", source, output.OutputPath);
         }
         catch (OperationCanceledException) when (this.unloadCts.IsCancellationRequested)
         {
@@ -205,7 +233,9 @@ public sealed class Plugin : IDalamudPlugin
         this.windowSystem.RemoveAllWindows();
         this.mainWindow.Dispose();
         this.regionOverlayWindow.Dispose();
+        this.framingPreviewOverlayWindow.Dispose();
         this.shortcutCaptureOverlayWindow.Dispose();
+        this.captureFeedbackOverlayWindow.Dispose();
 
         try
         {

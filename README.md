@@ -12,7 +12,7 @@ https://raw.githubusercontent.com/bloooowfish/MyPluginMaster/refs/heads/main/rep
 
 ## Quick Use
 
-Open the plugin window from Dalamud, then use **Shoot**.
+Open the plugin window from Dalamud, then use **Shoot** in the pinned top bar.
 
 Default settings:
 
@@ -21,19 +21,26 @@ Default settings:
 - Guide overlay: rule of thirds
 - Grid defaults: `3 x 3`
 - Save path: Bazooka Lens plugin screenshot folder
+- Image format: `PNG`
 
-Scale presets are `1x`, `1.5x`, `2x`, `2.5x`, and `3x`. Custom scale accepts values greater than `0` and up to `4.00`; the UI accepts at most two decimal places and applies the value when you press Enter.
+Pinned top **Shoot** bar (always visible above tabs):
 
-Plugin window sections:
+- **Shoot**: starts a settings-backed capture (and shows the configured shortcut on the button).
+- **Status & ReShade pill**: displays capture readiness (`Capturing...`, `Shortcut recording...`, `Finish editing scale`, `Editing text`, or `Ready`) alongside a color-coded ReShade status badge with detailed hover tooltip.
+- **Live Output Resolution**: shows the calculated output dimensions, format, mode (`Full` or `Region`), aspect ratio, estimated BMP size, and warnings for large BMPs or `>8K` resolutions.
+- **Capture Feedback**: displays success, recovery warnings, or capture errors directly in the window, with quick **Open File**, **Open Folder**, and **Copy Path** buttons after a capture.
 
-- **Scale**: choose `1x`, `1.5x`, `2x`, `2.5x`, `3x`, or type a custom scale and press Enter.
-- **Save Path**: type a path and press Enter, use the folder button, choose **Use Default**, or open the current folder.
-- **Region**: switch between **Full Frame**, **Use Region**, and **Edit Overlay**.
-- **Guides**: choose `None`, `Rule of Thirds`, `Center Cross`, `Grid`, or `Golden`. Grid mode also exposes **Rows** and **Columns**.
+**Capture** tab:
+
+- **Scale**: choose `1x`, `1.5x`, `2x`, `2.5x`, or `3x` (active preset is highlighted), or type a custom scale (`> 0` up to `4.00`, at most two decimal places) and press Enter or unfocus to apply.
+- **Region & Guides**: toggle **Use Region**, open the interactive **Edit Overlay** (automatically enables a centered region if needed), or toggle the click-through **Preview** overlay while posing in GPose. Includes toggleable aspect ratio presets (`Free`, `1:1`, `5:4`/`4:5`, `4:3`/`3:4`, `3:2`/`2:3`, `16:10`/`10:16`, `16:9`/`9:16`, `2:1`/`1:2`, `21:9`/`9:21` — clicking an active ratio flips width and height), **Center**, **Reset 75%**, `X`/`Y`/`W`/`H` pixel inputs (committed on Enter or focus loss), and **Overlay Guides** (`None`, `Rule of Thirds`, `Center Cross`, `Grid` with **Rows**/**Columns**, or `Golden`).
+
+**Settings** tab:
+
+- **Output**: configure the save path (Enter or focus loss to apply, folder picker button, **Use Default**, **Open Folder**, or **Revert** on error) and **Image Format** (`PNG` or `BMP`).
 - **Shortcut**: shows `Current: (not set)` until a shortcut is configured. Use **Set Shortcut** or **Clear Shortcut**.
-- **Shoot**: starts a settings-backed capture when the status text is `Ready`.
-
-Status text can show `Capturing...`, `Shortcut recording...`, `Finish editing scale`, `Editing text`, or `Ready`.
+- **Feedback**: toggle **Show capture progress HUD**, **Shutter flash**, **Shutter sound (FF14 SE)** (with a **Test** button to preview native SE 33), and **Show completion toast** (all enabled by default).
+- **Advanced**: expand for **Additional wait frames** (`0`–`3600`, default `0`).
 
 ## Commands
 Everything you can do in the GUI can also be done with commands.
@@ -85,18 +92,20 @@ For normal use, prefer `/blens shoot [scale]` or the GUI **Shoot** button.
 
 The region coordinate origin is the top-left corner of the current game viewport.
 
-In the plugin window:
+In the **Capture** tab:
 
-- **Full Frame** switches back to full-frame capture and updates the numeric fields to the full viewport.
-- **Use Region** initializes a centered region at 75% of the current viewport.
-- **Edit Overlay** opens the region overlay without resetting an existing enabled region.
+- **Use Region** enables or disables cropped region capture while preserving your region coordinates.
+- **Edit Overlay** enables a centered 75% region if **Use Region** is off and opens the interactive overlay editor.
+- **Preview** toggles a click-through framing preview overlay showing guides and region framing while keeping GPose controls interactive (automatically hidden during capture and restored afterward).
+- Quick aspect presets (`Free`, `1:1`, `5:4`/`4:5`, `4:3`/`3:4`, `3:2`/`2:3`, `16:10`/`10:16`, `16:9`/`9:16`, `2:1`/`1:2`, `21:9`/`9:21` — click an active preset to flip width and height), **Center**, **Reset 75%**, and `X`/`Y`/`W`/`H` fields adjust the region numerically.
 
 In the overlay:
 
 - Drag inside the rectangle to move the region.
-- Drag the inside corner brackets to resize.
+- Drag any of the 4 corner brackets or 4 edge handles to resize; hold `Shift` during a corner drag to lock the current aspect ratio.
+- Use the floating top toolbar for **Done**, **Center**, **Reset 75%**, and quick aspect ratios (`1:1`, `5:4`/`4:5`, `4:3`/`3:4`, `3:2`/`2:3`, `16:10`/`10:16`, `16:9`/`9:16`, `2:1`/`1:2`, `21:9`/`9:21` — click an active ratio to flip width and height).
 - Right-click to close the overlay.
-- Guide modes include none, rule of thirds, center cross, grid, and golden ratio.
+- Overlay guides (`None`, `Rule of Thirds`, `Center Cross`, `Grid`, `Golden`) are shown in both the overlay editor and framing preview and are never captured.
 
 ## Shortcut Capture
 
@@ -112,14 +121,20 @@ Shortcut rules:
 
 ## ReShade Behavior
 
-When ReShade addon exports are detected, Bazooka Lens can auto-start its event bridge and capture from `ReShadeFinishEffects` after the scaled render target has settled.
+When ReShade addon exports are detected, Bazooka Lens auto-starts its event bridge and waits for post-effects output at the requested resolution before capturing.
+
+Focus recovery is automatic. On supported ReShade `6.0–6.8` runtimes, active qUINT ADOF and CinematicDOF settings determine the recovery period, and their internal focus values must remain stable before a shot is accepted. Reloading effects or changing the preset restarts this check. At 1x, a steady measured focus can shorten the wait. When R16F focus textures settle after the initial guard window (`30`+ frames and `500 ms`) with `10`+ samples within the R16F quantization band over at least `250 ms`, early DOF confirmation finishes the wait without waiting out the full theoretical curve. After resizing or reloading, the full warmup applies. Each known DOF is checked on the frame that will actually be saved. Slow autofocus can take longer at high resolutions. The three-minute timeout measures lack of progress through the required frames.
+
+When the capture progress HUD is enabled, Bazooka Lens activates a clean-frame HUD hide gate (`3` clean frames on ReShade post-effects captures, or presentation delay ticks on viewport captures) right before copying the final screenshot texture so the HUD never appears in saved images. After restoring the original resolution, ReShade recovery confirmation uses an adaptive recovery timeout (`30s–90s`) scaled from the upscale reload duration.
+
+**Advanced → Additional wait frames** adds an optional delay after automatic recovery. It defaults to `0` and normally needs no adjustment. Other runtime versions use a conservative frame delay without inspecting shader internals; other shaders do not have shader-specific focus checks.
 
 The capture request ignores pre-resize textures whose dimensions do not match the expected scaled target. This avoids saving stale 2560x1440 frames during a 3840x2160 or 5120x2880 capture.
 
-If ReShade post-effects capture is unavailable, Bazooka Lens falls back to the viewport capture path.
+Without ReShade, or when ReShade effects are confirmed globally disabled on a supported runtime, Bazooka Lens uses viewport capture. If ReShade is detected but its bridge cannot start, or recovery times out, the shot is stopped instead of silently switching capture paths.
 
 ## Restore Behavior
 
-Scaled capture requests restore the original device resolution after saving.
+Scaled captures first retain an independent screenshot texture, restore the original resolution and game UI, and then encode and save the image. The completion message reports recovery separately from saving; a recovery warning does not discard an otherwise valid screenshot.
 
-During restore, Bazooka Lens currently prioritizes returning the game resolution to the previous target. That means plugin unload or cancellation can wait for bounded restore/settle work instead of stopping immediately. This policy is intentional for the first baseline and should be revisited after unload/reload QA.
+Plugin unload or cancellation still attempts bounded resolution and UI recovery. ReShade recovery is confirmed from fresh output at the original dimensions, rather than preset event history.

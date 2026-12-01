@@ -36,6 +36,7 @@ internal static class RegionOverlayInput
 {
     public const float DefaultAnchorSize = 24f;
     public const float DefaultAnchorInset = 0f;
+    public const float DefaultEdgeThickness = 8f;
 
     public static RegionDragHandle? ResolveHandle(
         Vector2 mouse,
@@ -49,9 +50,81 @@ internal static class RegionOverlayInput
                 return handle;
         }
 
+        foreach (var (zone, handle) in CreateEdgeZones(region, anchorSize, DefaultEdgeThickness))
+        {
+            if (zone.Contains(mouse))
+                return handle;
+        }
+
         return region.Contains(mouse)
             ? RegionDragHandle.Move
             : null;
+    }
+
+    public static (UiScreenRect Zone, RegionDragHandle Handle)[] CreateEdgeZones(
+        UiScreenRect region,
+        float anchorSize = DefaultAnchorSize,
+        float edgeThickness = DefaultEdgeThickness)
+    {
+        var maxSize = MathF.Max(1f, MathF.Min(region.Width, region.Height));
+        var cornerSize = MathF.Min(MathF.Max(1f, anchorSize), maxSize);
+        var thickness = MathF.Min(MathF.Max(1f, edgeThickness), maxSize);
+        var horizontalWidth = region.Width - (2f * cornerSize);
+        var verticalHeight = region.Height - (2f * cornerSize);
+
+        var zones = new List<(UiScreenRect Zone, RegionDragHandle Handle)>(4);
+        if (horizontalWidth > 0f)
+        {
+            var x = region.X + cornerSize;
+            zones.Add((new UiScreenRect(x, region.Y, horizontalWidth, thickness), RegionDragHandle.Top));
+            zones.Add((new UiScreenRect(x, region.Bottom - thickness, horizontalWidth, thickness), RegionDragHandle.Bottom));
+        }
+
+        if (verticalHeight > 0f)
+        {
+            var y = region.Y + cornerSize;
+            zones.Add((new UiScreenRect(region.X, y, thickness, verticalHeight), RegionDragHandle.Left));
+            zones.Add((new UiScreenRect(region.Right - thickness, y, thickness, verticalHeight), RegionDragHandle.Right));
+        }
+
+        return zones.ToArray();
+    }
+
+    public static Vector2 ComputeLabelPosition(
+        UiScreenRect region,
+        UiScreenRect viewport,
+        Vector2 labelSize,
+        float margin = 8f)
+    {
+        var safeMargin = MathF.Max(0f, margin);
+        var minX = viewport.X + safeMargin;
+        var maxX = viewport.Right - safeMargin - labelSize.X;
+        if (maxX < minX)
+        {
+            minX = viewport.X;
+            maxX = MathF.Max(viewport.X, viewport.Right - labelSize.X);
+        }
+
+        var outsideX = Math.Clamp(region.X, minX, maxX);
+        var aboveY = region.Y - labelSize.Y - safeMargin;
+        if (aboveY >= viewport.Y + safeMargin)
+            return new Vector2(outsideX, aboveY);
+
+        var belowY = region.Bottom + safeMargin;
+        if (belowY + labelSize.Y <= viewport.Bottom - safeMargin)
+            return new Vector2(outsideX, belowY);
+
+        var minY = viewport.Y + safeMargin;
+        var maxY = viewport.Bottom - safeMargin - labelSize.Y;
+        if (maxY < minY)
+        {
+            minY = viewport.Y;
+            maxY = MathF.Max(viewport.Y, viewport.Bottom - labelSize.Y);
+        }
+
+        var insideX = Math.Clamp(region.X + safeMargin, minX, maxX);
+        var insideY = Math.Clamp(region.Y + DefaultAnchorSize + safeMargin, minY, maxY);
+        return new Vector2(insideX, insideY);
     }
 
     public static (UiScreenRect Zone, RegionDragHandle Handle)[] CreateAnchorZones(

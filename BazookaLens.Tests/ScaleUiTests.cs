@@ -18,6 +18,16 @@ public sealed class ScaleUiTests
     }
 
     [Fact]
+    public void ScaleControlsHighlightActivePresetButton()
+    {
+        var source = ReadMainWindowSource();
+
+        Assert.Contains("var isActive = Math.Abs(this.configuration.Scale - scale) < 0.001;", source, StringComparison.Ordinal);
+        Assert.Contains("ImGui.PushStyleColor(ImGuiCol.Button, ActiveButtonColor);", source, StringComparison.Ordinal);
+        Assert.Contains("ImGui.PopStyleColor(3);", source, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void CustomScaleInputSubmitsOnEnter()
     {
         var source = ReadMainWindowSource();
@@ -44,6 +54,17 @@ public sealed class ScaleUiTests
 
         Assert.Contains("Max = ", source, StringComparison.Ordinal);
         Assert.Contains("CaptureScalePolicy.MaxScale", source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ShootButtonUsesButtonCaptureGateAndOnCloseResetsDraftState()
+    {
+        var source = ReadMainWindowSource();
+
+        Assert.Contains("this.captureUiState.CanTriggerButtonCapture", source, StringComparison.Ordinal);
+        Assert.Contains("public override void OnClose()", source, StringComparison.Ordinal);
+        Assert.Contains("this.captureUiState.HasInvalidScaleDraft = false;", source, StringComparison.Ordinal);
+        Assert.Contains("this.captureUiState.IsTextInputActive = false;", source, StringComparison.Ordinal);
     }
 
     private static string ReadMainWindowSource()

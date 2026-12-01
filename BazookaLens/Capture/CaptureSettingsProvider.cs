@@ -15,7 +15,7 @@ internal sealed class CaptureSettingsProvider
     {
         var scale = CaptureScalePolicy.NormalizeOrThrow(scaleOverride ?? this.configuration.Scale);
         var region = this.configuration.RegionEnabled ? this.configuration.Region : null;
-        return new CaptureOptions(CaptureTiming.AfterImGui, HideGameUi: true, region, scale);
+        return new CaptureOptions(CaptureTiming.AfterImGui, HideGameUi: true, region, scale, this.configuration.ExtraWaitFrames);
     }
 
     public CaptureSettings CreateSettings()

@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -15,6 +16,9 @@ internal sealed class CaptureCoordinator
     private readonly UiVisibilityController uiVisibilityController;
     private readonly ResizeProbeService resizeProbeService;
     private readonly ReShadeEventBridge reShadeEventBridge;
+    private readonly CaptureProgressState? progressState;
+    private readonly Action? onShutterCaptured;
+    private readonly Func<bool>? isProgressHudEnabled;
     private long operationSequence;
     private bool unloadRequested;
 
@@ -22,292 +26,276 @@ internal sealed class CaptureCoordinator
         ViewportCaptureService viewportCaptureService,
         UiVisibilityController uiVisibilityController,
         ResizeProbeService resizeProbeService,
-        ReShadeEventBridge reShadeEventBridge)
+        ReShadeEventBridge reShadeEventBridge,
+        CaptureProgressState? progressState = null,
+        Action? onShutterCaptured = null,
+        Func<bool>? isProgressHudEnabled = null)
     {
         this.viewportCaptureService = viewportCaptureService;
         this.uiVisibilityController = uiVisibilityController;
         this.resizeProbeService = resizeProbeService;
         this.reShadeEventBridge = reShadeEventBridge;
+        this.progressState = progressState;
+        this.onShutterCaptured = onShutterCaptured;
+        this.isProgressHudEnabled = isProgressHudEnabled;
     }
 
-    public async Task<string> CaptureAsync(CaptureOptions options, CancellationToken cancellationToken = default)
+    public async Task<CaptureResult> CaptureAsync(CaptureOptions options, CancellationToken cancellationToken = default)
     {
         var operationId = Interlocked.Increment(ref this.operationSequence);
-        var uiHidden = false;
-        PluginServices.Log.Information("Capture operation {OperationId} waiting for operation gate.", operationId);
         await this.operationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-
         try
         {
             this.ThrowIfUnloadRequested(cancellationToken);
-            PluginServices.Log.Information("Capture operation {OperationId} started: {Options}", operationId, options);
-            options = options with { Scale = CaptureScalePolicy.NormalizeOrThrow(options.Scale) };
-
-            if (RequiresScaledCapture(options))
-                return await this.CaptureScaledAsync(operationId, options, cancellationToken).ConfigureAwait(false);
-
-            await this.viewportCaptureService.ValidateOptionsAsync(options, cancellationToken).ConfigureAwait(false);
+            options = options with
+            {
+                Scale = CaptureScalePolicy.NormalizeOrThrow(options.Scale),
+                ExtraWaitFrames = Math.Clamp(options.ExtraWaitFrames, 0, ReShadeCaptureReadiness.MaxExtraFrames),
+            };
+            var scaled = RequiresScaledCapture(options);
+            var captureOptions = scaled ? CreateScaledCaptureOptions(options) : options;
+            // Freeze format and destination, and validate the destination before resizing.
+            var preparedSave = this.viewportCaptureService.PrepareSave(captureOptions);
             this.TryAutoStartReShadeEventBridge(operationId, options);
-
-            if (options.HideGameUi)
-                uiHidden = await this.BeginHideGameUiAsync(operationId, cancellationToken).ConfigureAwait(false);
-
-            var postEffectsOutput = await this.TryCapturePostEffectsWithoutResizeAsync(operationId, options, cancellationToken).ConfigureAwait(false);
-            if (postEffectsOutput is not null)
-                return postEffectsOutput;
-
-            var output = await this.viewportCaptureService.CaptureAsync(options, cancellationToken).ConfigureAwait(false);
-            PluginServices.Log.Information("Capture operation {OperationId} completed: {OutputPath}", operationId, output);
-            return output;
+            if (scaled)
+                return await this.resizeProbeService.RunExclusiveAsync(
+                    () => this.CaptureAndRestoreAsync(operationId, options, captureOptions, preparedSave, true, cancellationToken),
+                    cancellationToken).ConfigureAwait(false);
+            return await this.CaptureAndRestoreAsync(operationId, options, captureOptions, preparedSave, false, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
-            if (uiHidden)
-                await this.RestoreUiBestEffortAsync(operationId).ConfigureAwait(false);
-
             this.operationGate.Release();
             PluginServices.Log.Information("Capture operation {OperationId} released operation gate.", operationId);
         }
     }
 
-    private async Task<string> CaptureScaledAsync(long operationId, CaptureOptions options, CancellationToken cancellationToken)
+    private async Task<CaptureResult> CaptureAndRestoreAsync(
+        long operationId, CaptureOptions originalOptions, CaptureOptions captureOptions,
+        PreparedCaptureSave preparedSave, bool scaled, CancellationToken cancellationToken)
     {
-        return await this.resizeProbeService.RunExclusiveAsync(
-            async () =>
-            {
-                var uiHidden = false;
-                ResizeProbeTarget? source = null;
-                ResizeProbeTarget? target = null;
-                ResizeProbeService.ResizeProbeWaitResult? targetWait = null;
-                ResizeProbeService.ResizeProbeSettleWaitResult? settleWait = null;
-                ResizeProbeService.ResizeProbeWaitResult? restoreWait = null;
-                ReShadePostEffectsCaptureRequest? postEffectsCaptureRequest = null;
-                var resized = false;
-                var usedPostEffectsCapture = false;
+        ResizeProbeTarget? source = null;
+        ResizeProbeTarget? resolvedTarget = null;
+        var resized = false;
+        var uiHideAttempted = false;
+        var usedPostEffects = false;
+        nint window = 0;
+        string captureSource = "Viewport";
+        Stopwatch? upscaleStopwatch = null;
+        TimeSpan? upscaleReloadDuration = null;
 
-                try
+        try
+        {
+            return await CaptureWorkflow.RunAsync(
+                async () =>
                 {
-                    var before = await PluginServices.Framework
-                        .RunOnFrameworkThread(ResizeProbeRenderState.Capture)
-                        .ConfigureAwait(false);
+                    var before = await PluginServices.Framework.RunOnFrameworkThread(ResizeProbeRenderState.Capture).ConfigureAwait(false);
                     source = before.RequireDeviceTarget();
-                    target = ResizeProbeTarget.FromScale(source.Width, source.Height, options.Scale);
-                    ResizeProbeService.ValidateMutableRouteTarget(target);
-
-                    var scaledOptions = CreateScaledCaptureOptions(options);
-                    ValidateCaptureRegionAgainstTarget(scaledOptions, target);
-
-                    PluginServices.Log.Information(
-                        "Capture operation {OperationId} scaled capture target prepared: Scale={Scale}, Source={SourceWidth}x{SourceHeight}, Target={TargetWidth}x{TargetHeight}, SourceRegion={SourceRegion}, TargetRegion={TargetRegion}",
-                        operationId,
-                        options.Scale,
-                        source.Width,
-                        source.Height,
-                        target.Width,
-                        target.Height,
-                        options.Region?.ToString() ?? "<full>",
-                        scaledOptions.Region?.ToString() ?? "<full>");
-
-                    this.TryAutoStartReShadeEventBridge(operationId, options);
-
-                    if (options.HideGameUi)
-                        uiHidden = await this.BeginHideGameUiAsync(operationId, cancellationToken).ConfigureAwait(false);
-
-                    var observedReShadeCounts = this.reShadeEventBridge.GetEventCounts();
-
-                    await PluginServices.Framework
-                        .RunOnFrameworkThread(() => ResizeProbeService.ApplyDeviceTarget(target))
-                        .ConfigureAwait(false);
-                    resized = true;
-
-                    targetWait = await ResizeProbeService.WaitForPresentationTargetAsync(target, cancellationToken).ConfigureAwait(false);
-                    if (!targetWait.Reached)
+                    window = before.DeviceHwnd;
+                    var target = scaled ? ResizeProbeTarget.FromScale(source.Width, source.Height, originalOptions.Scale) : source;
+                    resolvedTarget = target;
+                    if (scaled)
+                        ResizeProbeService.ValidateMutableRouteTarget(target);
+                    ValidateCaptureRegionAgainstTarget(captureOptions, target);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    this.progressState?.BeginCapture((int)source.Width, (int)source.Height, (int)target.Width, (int)target.Height);
+                    try
                     {
-                        throw new InvalidOperationException(
-                            $"Scaled capture presentation target {target.Width}x{target.Height} was not reached within {ResizeProbeService.MaxWaitTicks} ticks. LastState={targetWait.State.ToSummary()}");
-                    }
+                        if (originalOptions.HideGameUi)
+                        {
+                            // Record ownership before the presentation delay, so cancellation
+                            // during that delay cannot lose the UI restore transaction.
+                            uiHideAttempted = true;
+                            await this.BeginHideGameUiAsync(operationId, cancellationToken).ConfigureAwait(false);
+                        }
+                        if (scaled)
+                        {
+                            this.progressState?.SetStage(CaptureProgressStage.ResizingTarget, $"Resizing to {target.Width}x{target.Height}...");
+                            upscaleStopwatch = Stopwatch.StartNew();
+                            await PluginServices.Framework.RunOnFrameworkThread(() =>
+                            {
+                                cancellationToken.ThrowIfCancellationRequested();
+                                ResizeProbeService.ApplyDeviceTarget(target);
+                                resized = true;
+                            }).ConfigureAwait(false);
+                            var reached = await ResizeProbeService.WaitForPresentationTargetAsync(target, cancellationToken).ConfigureAwait(false);
+                            if (!reached.Reached)
+                                throw new InvalidOperationException($"Capture resolution {target.Width}x{target.Height} was not reached. No image was saved.");
+                            if (ReShadePostEffectsCapturePolicy.ShouldTryPostEffectsCaptureWithoutResize(originalOptions.Timing, this.reShadeEventBridge.IsActive))
+                            {
+                                this.progressState?.SetPresetName(this.reShadeEventBridge.LastPresetPath);
+                                this.progressState?.SetStage(CaptureProgressStage.WaitingForReShadeReload, "Waiting for ReShade...");
+                            }
+                            var settled = await ResizeProbeService.WaitForPresentationTargetSettleAsync(target,
+                                ScaledCaptureTimingPolicy.PresentationSettleTicks, ScaledCaptureTimingPolicy.PresentationStableTicks,
+                                cancellationToken).ConfigureAwait(false);
+                            if (!settled.Ready)
+                                throw new InvalidOperationException($"Capture resolution did not settle: {settled.State.ToSummary()}. No image was saved.");
+                        }
+                        await this.viewportCaptureService.ValidateOptionsAsync(captureOptions, cancellationToken).ConfigureAwait(false);
+                        if (ReShadePostEffectsCapturePolicy.ShouldTryPostEffectsCaptureWithoutResize(originalOptions.Timing, this.reShadeEventBridge.IsActive))
+                        {
+                            this.progressState?.SetPresetName(this.reShadeEventBridge.LastPresetPath);
+                            this.progressState?.SetStage(CaptureProgressStage.WaitingForReShadeReload, "Waiting for ReShade...");
+                            var cleanFrames = (this.isProgressHudEnabled?.Invoke() ?? false) ? 3 : 0;
+                            var request = this.reShadeEventBridge.ArmNextPostEffectsCapture(
+                                captureOptions.Region,
+                                new ReShadePostEffectsCaptureTarget(target.Width, target.Height),
+                                originalOptions.ExtraWaitFrames,
+                                before.DeviceHwnd,
+                                unchangedResolution: !scaled,
+                                cleanCaptureFrames: cleanFrames,
+                                onReadinessUpdated: snapshot =>
+                                {
+                                    if (upscaleStopwatch is not null && upscaleReloadDuration is null && !snapshot.Loading && snapshot.CurrentFrames >= 1)
+                                    {
+                                        upscaleStopwatch.Stop();
+                                        upscaleReloadDuration = upscaleStopwatch.Elapsed;
+                                        this.progressState?.RecordUpscaleReloadDuration(upscaleReloadDuration.Value);
+                                    }
 
-                    settleWait = await ResizeProbeService
-                        .WaitForPresentationTargetSettleAsync(
-                            target,
-                            ScaledCaptureTimingPolicy.PresentationSettleTicks,
-                            ScaledCaptureTimingPolicy.PresentationStableTicks,
-                            cancellationToken)
-                        .ConfigureAwait(false);
-                    var afterSettleReShadeCounts = this.reShadeEventBridge.GetEventCounts();
-                    if (!settleWait.Ready)
+                                    if (this.progressState is not null)
+                                    {
+                                        var stage = snapshot.Loading
+                                            ? CaptureProgressStage.WaitingForReShadeReload
+                                            : snapshot.InExtraDelay
+                                                ? CaptureProgressStage.WaitingForExtraFrames
+                                                : snapshot.IsFallback
+                                                    ? CaptureProgressStage.WaitingForFallbackFrames
+                                                    : CaptureProgressStage.WaitingForDofFocus;
+                                        this.progressState.UpdateReadiness(
+                                            stage,
+                                            snapshot.ActiveDofName,
+                                            snapshot.CurrentFrames,
+                                            snapshot.TargetFrames,
+                                            snapshot.StableSamples,
+                                            snapshot.RequiredStableSamples,
+                                            snapshot.MeasuredFocus,
+                                            snapshot.MeasuredFps,
+                                            snapshot.Reason);
+                                    }
+                                },
+                                onCleanCaptureGateChanged: hide =>
+                                {
+                                    if (this.progressState is null)
+                                        return;
+                                    this.progressState.SetHideHudForCleanCapture(hide);
+                                    if (hide)
+                                        this.progressState.SetStage(CaptureProgressStage.CapturingCleanFrame, "Capturing clean frame...");
+                                },
+                                onPresetPathChanged: p => this.progressState?.SetPresetName(p));
+                            try
+                            {
+                                usedPostEffects = true;
+                                var texture = await this.reShadeEventBridge.WaitForPostEffectsCaptureAsync(request,
+                                    ReShadePostEffectsCapturePolicy.CaptureTimeout, cancellationToken).ConfigureAwait(false);
+                                captureSource = TextureCaptureSavePolicy.ReShadeFinishEffectsSource;
+                                this.NotifyShutterCaptured();
+                                return (Dalamud.Interface.Textures.TextureWraps.IDalamudTextureWrap)texture;
+                            }
+                            catch (ReShadeEffectsDisabledException)
+                            {
+                                usedPostEffects = false;
+                                PluginServices.Log.Information("Capture operation {OperationId} uses viewport because ReShade effects are disabled globally.", operationId);
+                            }
+                            finally { this.reShadeEventBridge.CancelPostEffectsCapture(request); }
+                        }
+                        if (originalOptions.ExtraWaitFrames > 0)
+                            await PluginServices.Framework.DelayTicks(originalOptions.ExtraWaitFrames, cancellationToken).ConfigureAwait(false);
+                        if (this.isProgressHudEnabled?.Invoke() == true)
+                        {
+                            this.progressState?.SetHideHudForCleanCapture(true);
+                            this.progressState?.SetStage(CaptureProgressStage.CapturingCleanFrame, "Capturing clean frame...");
+                            await PluginServices.Framework.DelayTicks(Math.Max(2, CaptureUiHideTimingPolicy.GameUiHidePresentationDelayTicks), cancellationToken).ConfigureAwait(false);
+                        }
+                        var viewportTexture = await this.viewportCaptureService.CaptureTextureAsync(captureOptions, cancellationToken).ConfigureAwait(false);
+                        this.NotifyShutterCaptured();
+                        return viewportTexture;
+                    }
+                    finally
                     {
-                        throw new InvalidOperationException(
-                            $"Scaled capture presentation target {target.Width}x{target.Height} did not settle within {settleWait.Ticks} ticks. Reason={settleWait.Reason}, LastState={settleWait.State.ToSummary()}");
+                        this.progressState?.SetHideHudForCleanCapture(false);
                     }
-
-                    PluginServices.Log.Information(
-                        "Capture operation {OperationId} scaled capture target settled: SettleTicks={SettleTicks}, StableTicks={StableTicks}, ReShadeBefore={ReShadeBefore}, ReShadeAfter={ReShadeAfter}",
-                        operationId,
-                        settleWait.Ticks,
-                        settleWait.ConsecutiveStableTicks,
-                        observedReShadeCounts,
-                        afterSettleReShadeCounts);
-
-                    await this.viewportCaptureService.ValidateOptionsAsync(scaledOptions, cancellationToken).ConfigureAwait(false);
-                    if (ReShadePostEffectsCapturePolicy.ShouldArmPostEffectsCaptureAfterSettle(
-                             options.Timing,
-                             this.reShadeEventBridge.IsActive,
-                             observedReShadeCounts,
-                             afterSettleReShadeCounts))
-                    {
-                        postEffectsCaptureRequest = this.reShadeEventBridge.ArmNextPostEffectsCapture(
-                            scaledOptions.Region,
-                            new ReShadePostEffectsCaptureTarget(target.Width, target.Height));
-
-                        using var postEffectsTexture = await this.reShadeEventBridge
-                            .WaitForPostEffectsCaptureAsync(postEffectsCaptureRequest, ReShadePostEffectsCapturePolicy.CaptureTimeout, cancellationToken)
-                            .ConfigureAwait(false);
-                        postEffectsCaptureRequest = null;
-                        var postEffectsOutput = await this.viewportCaptureService
-                            .SaveTextureAsync(postEffectsTexture, scaledOptions, TextureCaptureSavePolicy.ReShadeFinishEffectsSource, cancellationToken)
-                            .ConfigureAwait(false);
-                        usedPostEffectsCapture = true;
-
-                        PluginServices.Log.Information(
-                            "Capture operation {OperationId} scaled post-ReShade capture completed: OutputPath={OutputPath}, TargetReachedTicks={TargetWaitTicks}, SettleTicks={SettleTicks}",
-                            operationId,
-                            postEffectsOutput,
-                            targetWait.Ticks,
-                            settleWait.Ticks);
-                        return postEffectsOutput;
-                    }
-
-                    if (options.Timing == CaptureTiming.AfterImGui)
-                    {
-                        PluginServices.Log.Information(
-                            "Capture operation {OperationId} using viewport capture path because ReShade post-effects capture is unavailable: BridgeActive={BridgeActive}, PostEffectsRequestArmed={PostEffectsRequestArmed}, FinishEffectsBefore={FinishEffectsBefore}, FinishEffectsAfter={FinishEffectsAfter}",
-                            operationId,
-                            this.reShadeEventBridge.IsActive,
-                            postEffectsCaptureRequest is not null,
-                            observedReShadeCounts.FinishEffects,
-                            afterSettleReShadeCounts.FinishEffects);
-                    }
-
-                    var output = await this.viewportCaptureService.CaptureAsync(scaledOptions, cancellationToken).ConfigureAwait(false);
-                    PluginServices.Log.Information(
-                        "Capture operation {OperationId} scaled capture completed: OutputPath={OutputPath}, TargetReachedTicks={TargetWaitTicks}, SettleTicks={SettleTicks}",
-                        operationId,
-                        output,
-                        targetWait.Ticks,
-                        settleWait.Ticks);
-                    return output;
-                }
-                finally
+                },
+                async () =>
                 {
-                    if (postEffectsCaptureRequest is not null)
-                    {
-                        this.reShadeEventBridge.CancelPostEffectsCapture(postEffectsCaptureRequest);
-                        postEffectsCaptureRequest = null;
-                    }
-
+                    var warnings = new System.Collections.Generic.List<string>();
                     if (resized && source is not null)
                     {
                         try
                         {
-                            var beforeRestoreReShadeSnapshot = this.reShadeEventBridge.GetEventSnapshot();
-                            await PluginServices.Framework
-                                .RunOnFrameworkThread(() => ResizeProbeService.ApplyDeviceTarget(source))
-                                .ConfigureAwait(false);
-                            restoreWait = await ResizeProbeService.WaitForPresentationTargetAsync(source, CancellationToken.None).ConfigureAwait(false);
-                            PluginServices.Log.Information(
-                                "Capture operation {OperationId} scaled capture restore completed: RestoreReached={RestoreReached}, RestoreWaitTicks={RestoreWaitTicks}",
-                                operationId,
-                                restoreWait.Reached,
-                                restoreWait.Ticks);
-
-                            if (ShouldWaitForReShadeRestoreStabilization(
-                                    usedPostEffectsCapture,
-                                    this.reShadeEventBridge.IsActive,
-                                    cancellationToken))
+                            this.progressState?.SetStage(CaptureProgressStage.RestoringResolution, $"Restoring {source.Width}x{source.Height}...");
+                            await PluginServices.Framework.RunOnFrameworkThread(() => ResizeProbeService.ApplyDeviceTarget(source)).ConfigureAwait(false);
+                            var restored = await ResizeProbeService.WaitForPresentationTargetAsync(source, CancellationToken.None).ConfigureAwait(false);
+                            if (!restored.Reached)
+                                warnings.Add("Original resolution could not be restored. Use /blens restore-display.");
+                            else if (ShouldWaitForReShadeRestoreStabilization(usedPostEffects, this.reShadeEventBridge.IsActive, cancellationToken))
                             {
-                                var reShadeRestoreWait = await WaitForReShadeRestoreStabilizationAsync(
-                                        this.reShadeEventBridge,
-                                        beforeRestoreReShadeSnapshot,
-                                        CancellationToken.None)
-                                    .ConfigureAwait(false);
-                                if (reShadeRestoreWait.Ready)
+                                try
                                 {
-                                    PluginServices.Log.Information(
-                                        "Capture operation {OperationId} ReShade restore stabilization completed: Ready={Ready}, Ticks={Ticks}, Reason={Reason}, Snapshot={Snapshot}",
-                                        operationId,
-                                        reShadeRestoreWait.Ready,
-                                        reShadeRestoreWait.Ticks,
-                                        reShadeRestoreWait.Reason,
-                                        reShadeRestoreWait.Snapshot);
+                                    this.progressState?.SetStage(CaptureProgressStage.WaitingForReShadeRecovery, "Restoring ReShade...");
+                                    var recoveryTimeout = ReShadeRecoveryRequest.ComputeTimeout(upscaleReloadDuration);
+                                    if (!await this.reShadeEventBridge.WaitForRestoredOutputAsync(
+                                            new ReShadePostEffectsCaptureTarget(source.Width, source.Height),
+                                            window,
+                                            recoveryTimeout,
+                                            p => this.progressState?.SetPresetName(p)).ConfigureAwait(false))
+                                        warnings.Add("Original resolution restored, but ReShade recovery could not be confirmed.");
                                 }
-                                else
+                                catch (Exception ex)
                                 {
-                                    PluginServices.Log.Warning(
-                                        "Capture operation {OperationId} ReShade restore stabilization completed: Ready={Ready}, Ticks={Ticks}, Reason={Reason}, Snapshot={Snapshot}",
-                                        operationId,
-                                        reShadeRestoreWait.Ready,
-                                        reShadeRestoreWait.Ticks,
-                                        reShadeRestoreWait.Reason,
-                                        reShadeRestoreWait.Snapshot);
+                                    PluginServices.Log.Warning(ex, "Capture operation {OperationId} ReShade recovery check failed.", operationId);
+                                    warnings.Add("Original resolution restored, but ReShade recovery could not be confirmed.");
                                 }
                             }
                         }
                         catch (Exception ex)
                         {
-                            PluginServices.Log.Warning(ex, "Capture operation {OperationId} failed to restore device resolution after scaled capture.", operationId);
+                            PluginServices.Log.Warning(ex, "Capture operation {OperationId} display restore failed.", operationId);
+                            warnings.Add("Original resolution recovery failed. Use /blens restore-display.");
                         }
                     }
-
-                    if (uiHidden)
-                        await this.RestoreUiBestEffortAsync(operationId).ConfigureAwait(false);
-                }
-            },
-            cancellationToken).ConfigureAwait(false);
-    }
-
-    private async Task<string?> TryCapturePostEffectsWithoutResizeAsync(
-        long operationId,
-        CaptureOptions options,
-        CancellationToken cancellationToken)
-    {
-        if (!ReShadePostEffectsCapturePolicy.ShouldTryPostEffectsCaptureWithoutResize(options.Timing, this.reShadeEventBridge.IsActive))
-            return null;
-
-        ReShadePostEffectsCaptureRequest? postEffectsCaptureRequest = null;
-        try
-        {
-            var renderState = await PluginServices.Framework
-                .RunOnFrameworkThread(ResizeProbeRenderState.Capture)
-                .ConfigureAwait(false);
-            var target = renderState.RequireDeviceTarget();
-            ValidateCaptureRegionAgainstTarget(options, target);
-
-            postEffectsCaptureRequest = this.reShadeEventBridge.ArmNextPostEffectsCapture(
-                options.Region,
-                new ReShadePostEffectsCaptureTarget(target.Width, target.Height));
-
-            using var postEffectsTexture = await this.reShadeEventBridge
-                .WaitForPostEffectsCaptureAsync(postEffectsCaptureRequest, ReShadePostEffectsCapturePolicy.CaptureTimeout, cancellationToken)
-                .ConfigureAwait(false);
-            postEffectsCaptureRequest = null;
-
-            var output = await this.viewportCaptureService
-                .SaveTextureAsync(postEffectsTexture, options, TextureCaptureSavePolicy.ReShadeFinishEffectsSource, cancellationToken)
-                .ConfigureAwait(false);
-
-            PluginServices.Log.Information(
-                "Capture operation {OperationId} post-ReShade capture completed without resize: OutputPath={OutputPath}, Target={TargetWidth}x{TargetHeight}",
-                operationId,
-                output,
-                target.Width,
-                target.Height);
-            return output;
+                    if (uiHideAttempted)
+                    {
+                        try { await this.RestoreUiOnFrameworkThreadAsync().ConfigureAwait(false); }
+                        catch (Exception ex)
+                        {
+                            PluginServices.Log.Warning(ex, "Capture operation {OperationId} UI restore failed.", operationId);
+                            warnings.Add("Game UI recovery failed. Use /blens restore-ui.");
+                        }
+                    }
+                    var recovery = new CaptureRecovery(resized, warnings.ToArray());
+                    PluginServices.Log.Information("Capture operation {OperationId} recovery: {Recovery}", operationId, recovery.Summary);
+                    if (recovery.HasWarnings)
+                        PluginServices.ChatGui.PrintError($"Bazooka Lens recovery: {recovery.Summary}");
+                    return recovery;
+                },
+                async (texture, recovery) =>
+                {
+                    this.progressState?.SetStage(CaptureProgressStage.SavingImage, "Saving image...");
+                    var output = await this.viewportCaptureService.SaveTextureAsync(texture, preparedSave, captureSource, cancellationToken).ConfigureAwait(false);
+                    var outputWidth = captureOptions.Region?.Width ?? (resolvedTarget is not null ? (int)resolvedTarget.Width : 0);
+                    var outputHeight = captureOptions.Region?.Height ?? (resolvedTarget is not null ? (int)resolvedTarget.Height : 0);
+                    return new CaptureResult(output, recovery, captureSource, outputWidth, outputHeight);
+                }).ConfigureAwait(false);
         }
         finally
         {
-            if (postEffectsCaptureRequest is not null)
-                this.reShadeEventBridge.CancelPostEffectsCapture(postEffectsCaptureRequest);
+            this.progressState?.EndCapture();
+        }
+    }
+
+    private void NotifyShutterCaptured()
+    {
+        this.progressState?.SetHideHudForCleanCapture(false);
+        this.progressState?.TriggerShutterFlash();
+        try
+        {
+            this.onShutterCaptured?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            PluginServices.Log.Warning(ex, "Shutter feedback callback failed.");
         }
     }
 
@@ -334,33 +322,6 @@ internal sealed class CaptureCoordinator
         _ = options.Region?.ToUv((int)target.Width, (int)target.Height);
     }
 
-    private static async Task<ReShadeRestoreStabilizationWaitResult> WaitForReShadeRestoreStabilizationAsync(
-        ReShadeEventBridge reShadeEventBridge,
-        ReShadeEventSnapshot beforeRestore,
-        CancellationToken cancellationToken)
-    {
-        var current = reShadeEventBridge.GetEventSnapshot();
-        var decision = ReShadeRestoreStabilizationPolicy.Decide(beforeRestore, current);
-        if (decision.Ready)
-            return new ReShadeRestoreStabilizationWaitResult(true, 0, decision.Reason, current);
-
-        for (var tick = 1; tick <= ScaledCaptureTimingPolicy.PostRestoreReShadeStabilizationMaxTicks; tick++)
-        {
-            await PluginServices.Framework.DelayTicks(1, cancellationToken).ConfigureAwait(false);
-
-            current = reShadeEventBridge.GetEventSnapshot();
-            decision = ReShadeRestoreStabilizationPolicy.Decide(beforeRestore, current);
-            if (decision.Ready)
-                return new ReShadeRestoreStabilizationWaitResult(true, tick, decision.Reason, current);
-        }
-
-        return new ReShadeRestoreStabilizationWaitResult(
-            false,
-            ScaledCaptureTimingPolicy.PostRestoreReShadeStabilizationMaxTicks,
-            decision.Reason,
-            current);
-    }
-
     private static bool ShouldWaitForReShadeRestoreStabilization(
         bool usedPostEffectsCapture,
         bool reShadeBridgeActive,
@@ -383,12 +344,13 @@ internal sealed class CaptureCoordinator
             var status = this.reShadeEventBridge.Start();
             PluginServices.Log.Information("Capture operation {OperationId} ReShade event bridge auto-start result:\n{Status}", operationId, status);
         }
+        catch (ReShadeUnavailableException ex) when (!ex.RuntimeDetected)
+        {
+            PluginServices.Log.Debug("Capture operation {OperationId} uses viewport because ReShade is not installed.", operationId);
+        }
         catch (Exception ex)
         {
-            PluginServices.Log.Warning(
-                ex,
-                "Capture operation {OperationId} could not auto-start ReShade event bridge; capture will continue with viewport fallback if post-effects events remain unavailable.",
-                operationId);
+            throw new InvalidOperationException("ReShade was detected, but its capture bridge could not start. No image was saved. See /blens reshade-status.", ex);
         }
     }
 

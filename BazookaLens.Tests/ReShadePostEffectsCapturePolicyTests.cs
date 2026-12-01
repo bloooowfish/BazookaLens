@@ -8,7 +8,7 @@ public sealed class ReShadePostEffectsCapturePolicyTests
     [Fact]
     public void UsesConservativeTimeoutForSlowReShadePostResizeRecovery()
     {
-        Assert.Equal(TimeSpan.FromSeconds(12), ReShadePostEffectsCapturePolicy.CaptureTimeout);
+        Assert.Equal(TimeSpan.FromMinutes(3), ReShadePostEffectsCapturePolicy.CaptureTimeout);
     }
 
     [Fact]
@@ -70,12 +70,12 @@ public sealed class ReShadePostEffectsCapturePolicyTests
     }
 
     [Fact]
-    public void DoesNotArmPostEffectsCaptureAfterSettleWhenFinishEffectsDidNotAdvance()
+    public void WaitsForPostEffectsInsteadOfFallingBackWhileEffectsAreStillLoading()
     {
         var before = new ReShadeEventCounts(InitEffectRuntime: 6, ReloadedEffects: 12, BeginEffects: 1309, FinishEffects: 1309);
         var after = new ReShadeEventCounts(InitEffectRuntime: 7, ReloadedEffects: 14, BeginEffects: 1309, FinishEffects: 1309);
 
-        Assert.False(ReShadePostEffectsCapturePolicy.ShouldArmPostEffectsCaptureAfterSettle(
+        Assert.True(ReShadePostEffectsCapturePolicy.ShouldArmPostEffectsCaptureAfterSettle(
             CaptureTiming.AfterImGui,
             bridgeActive: true,
             before,

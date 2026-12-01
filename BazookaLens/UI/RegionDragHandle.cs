@@ -7,4 +7,8 @@ internal enum RegionDragHandle
     TopRight,
     BottomLeft,
     BottomRight,
+    Top,
+    Bottom,
+    Left,
+    Right,
 }

@@ -7,6 +7,8 @@ internal sealed class ShortcutCaptureState
     private static readonly VirtualKey Escape = (VirtualKey)0x1B;
     private static readonly VirtualKey Backspace = (VirtualKey)0x08;
     private static readonly VirtualKey Delete = (VirtualKey)0x2E;
+    private const string DuplicateModifierError = "Shortcut cannot include duplicate modifiers.";
+    private const string MaxModifiersError = "Shortcut can include at most two modifiers.";
 
     private readonly List<VirtualKey> pendingKeys = [];
 
@@ -70,13 +72,31 @@ internal sealed class ShortcutCaptureState
         return ShortcutCaptureResult.Completed(shortcut!);
     }
 
+    public void SyncHeldModifiers(IReadOnlyCollection<VirtualKey> currentPressedKeys)
+    {
+        var heldModifiers = new HashSet<VirtualKey>();
+        foreach (var key in currentPressedKeys)
+        {
+            if (!KeyboardShortcutValidator.IsKeyboardKey(key))
+                continue;
+
+            var normalized = KeyboardShortcutValidator.NormalizeKey(key);
+            if (KeyboardShortcutValidator.IsModifier(normalized))
+                heldModifiers.Add(normalized);
+        }
+
+        var removedCount = this.pendingKeys.RemoveAll(key => !heldModifiers.Contains(key));
+        if (removedCount > 0 && this.Error is DuplicateModifierError or MaxModifiersError)
+            this.Error = null;
+    }
+
     private ShortcutCaptureResult RecordModifier(VirtualKey modifier)
     {
         if (this.pendingKeys.Contains(modifier))
-            return this.Invalid("Shortcut cannot include duplicate modifiers.");
+            return this.Invalid(DuplicateModifierError);
 
         if (this.pendingKeys.Count >= 2)
-            return this.Invalid("Shortcut can include at most two modifiers.");
+            return this.Invalid(MaxModifiersError);
 
         this.pendingKeys.Add(modifier);
         return ShortcutCaptureResult.Pending();

@@ -154,6 +154,67 @@ public sealed class KeyboardShortcutTests
     }
 
     [Fact]
+    public void SyncHeldModifiersRemovesReleasedModifierAndClearsModifierErrors()
+    {
+        var capture = ShortcutApi.CreateCaptureState();
+        ShortcutApi.RecordKey(capture, LeftControl);
+        ShortcutApi.RecordKey(capture, Control);
+        Assert.Equal("Shortcut cannot include duplicate modifiers.", ShortcutApi.ObjectProperty(capture, "Error"));
+
+        ShortcutApi.SyncHeldModifiers(capture, []);
+
+        Assert.Empty(ShortcutApi.PendingKeys(capture));
+        Assert.Null(ShortcutApi.ObjectProperty(capture, "Error"));
+
+        ShortcutApi.RecordKey(capture, LeftControl);
+        ShortcutApi.RecordKey(capture, RightShift);
+        ShortcutApi.RecordKey(capture, Alt);
+        Assert.Equal("Shortcut can include at most two modifiers.", ShortcutApi.ObjectProperty(capture, "Error"));
+
+        ShortcutApi.SyncHeldModifiers(capture, [LeftControl]);
+
+        Assert.Equal([Control], ShortcutApi.PendingKeys(capture));
+        Assert.Null(ShortcutApi.ObjectProperty(capture, "Error"));
+    }
+
+    [Theory]
+    [InlineData(0x2C, "PrtScr")]
+    [InlineData(0x21, "PgUp")]
+    [InlineData(0x22, "PgDn")]
+    [InlineData(0x20, "Space")]
+    [InlineData(0x2D, "Ins")]
+    [InlineData(0x24, "Home")]
+    [InlineData(0x23, "End")]
+    [InlineData(0x09, "Tab")]
+    [InlineData(0x0D, "Enter")]
+    [InlineData(0x13, "Pause")]
+    [InlineData(0x91, "ScrollLock")]
+    [InlineData(0x60, "Num0")]
+    [InlineData(0x69, "Num9")]
+    [InlineData(0x6A, "Num*")]
+    [InlineData(0x6B, "Num+")]
+    [InlineData(0x6D, "Num-")]
+    [InlineData(0x6E, "Num.")]
+    [InlineData(0x6F, "Num/")]
+    [InlineData(0xC0, "`")]
+    [InlineData(0xBD, "-")]
+    [InlineData(0xBB, "=")]
+    [InlineData(0xDB, "[")]
+    [InlineData(0xDD, "]")]
+    [InlineData(0xDC, "\\")]
+    [InlineData(0xBA, ";")]
+    [InlineData(0xDE, "'")]
+    [InlineData(0xBC, ",")]
+    [InlineData(0xBE, ".")]
+    [InlineData(0xBF, "/")]
+    public void FormatKeyProducesFriendlyLabelsForSpecialKeys(int keyValue, string expectedLabel)
+    {
+        var shortcut = ShortcutApi.Create(Control, keyValue);
+
+        Assert.Equal($"Ctrl+{expectedLabel}", shortcut.ToString());
+    }
+
+    [Fact]
     public void HotkeyServiceMatchesPressedShortcutKeysAfterNormalization()
     {
         var shortcut = ShortcutApi.Create(Control, P);
@@ -238,6 +299,12 @@ public sealed class KeyboardShortcutTests
         {
             var method = CaptureStateType.GetMethod("RecordKey")!;
             return method.Invoke(capture, [Key(keyValue)])!;
+        }
+
+        public static void SyncHeldModifiers(object capture, int[] currentKeyValues)
+        {
+            var method = CaptureStateType.GetMethod("SyncHeldModifiers")!;
+            method.Invoke(capture, [KeyArray(currentKeyValues)]);
         }
 
         public static IReadOnlyList<int> PendingKeys(object capture)

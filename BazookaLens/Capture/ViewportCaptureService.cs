@@ -8,12 +8,12 @@ using Dalamud.Interface.Textures.TextureWraps;
 
 namespace BazookaLens.Capture;
 
+internal sealed record PreparedCaptureSave(string OutputPath, ImageEncoderInfo Encoder);
+
 internal sealed class ViewportCaptureService
 {
     private sealed record PreparedViewportCapture(
         ImGuiViewportTextureArgs Args,
-        string OutputPath,
-        ImageEncoderInfo Encoder,
         int ViewportWidth,
         int ViewportHeight,
         CaptureRegion Region);
@@ -25,6 +25,12 @@ internal sealed class ViewportCaptureService
     {
         this.encoderService = encoderService;
         this.pathService = pathService;
+    }
+
+    public PreparedCaptureSave PrepareSave(CaptureOptions options)
+    {
+        var encoder = this.encoderService.GetCurrentEncoder();
+        return new(this.pathService.CreateOutputPath(options.Region, encoder.FileExtension), encoder);
     }
 
     public async Task ValidateOptionsAsync(CaptureOptions options, CancellationToken cancellationToken = default)
@@ -53,7 +59,7 @@ internal sealed class ViewportCaptureService
             .ConfigureAwait(false);
     }
 
-    public async Task<string> CaptureAsync(CaptureOptions options, CancellationToken cancellationToken = default)
+    public async Task<IDalamudTextureWrap> CaptureTextureAsync(CaptureOptions options, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         PluginServices.Log.Information(
@@ -67,14 +73,13 @@ internal sealed class ViewportCaptureService
             .ConfigureAwait(false);
 
         PluginServices.Log.Information(
-            "Viewport capture prepared: ViewportId=0x{ViewportId:X}, Viewport={ViewportWidth}x{ViewportHeight}, Region={Region}, Uv0={Uv0}, Uv1={Uv1}, OutputPath={OutputPath}",
+            "Viewport capture prepared: ViewportId=0x{ViewportId:X}, Viewport={ViewportWidth}x{ViewportHeight}, Region={Region}, Uv0={Uv0}, Uv1={Uv1}",
             prepared.Args.ViewportId,
             prepared.ViewportWidth,
             prepared.ViewportHeight,
             prepared.Region,
             prepared.Args.Uv0,
-            prepared.Args.Uv1,
-            prepared.OutputPath);
+            prepared.Args.Uv1);
 
         var textureTask = await PluginServices.Framework
             .RunOnFrameworkThread<Task<IDalamudTextureWrap>>(
@@ -84,30 +89,24 @@ internal sealed class ViewportCaptureService
                     cancellationToken))
             .ConfigureAwait(false);
 
-        using var texture = await textureTask.ConfigureAwait(false);
+        var texture = await textureTask.ConfigureAwait(false);
         PluginServices.Log.Information(
-            "Viewport texture captured: Texture={Width}x{Height}, OutputPath={OutputPath}",
+            "Viewport texture captured: Texture={Width}x{Height}",
             texture.Width,
-            texture.Height,
-            prepared.OutputPath);
+            texture.Height);
 
-        await PluginServices.TextureReadbackProvider
-            .SaveToFileAsync(texture, prepared.Encoder.ContainerGuid, prepared.OutputPath, leaveWrapOpen: true, cancellationToken: cancellationToken)
-            .ConfigureAwait(false);
-
-        PluginServices.Log.Information("Viewport capture saved: {OutputPath}", prepared.OutputPath);
-        return prepared.OutputPath;
+        return texture;
     }
 
     public async Task<string> SaveTextureAsync(
         IDalamudTextureWrap texture,
-        CaptureOptions options,
+        PreparedCaptureSave prepared,
         string captureSource,
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var encoder = this.encoderService.GetCurrentEncoder();
-        var outputPath = this.pathService.CreateOutputPath(options.Region, encoder.FileExtension);
+        var encoder = prepared.Encoder;
+        var outputPath = prepared.OutputPath;
         var forceOpaqueAlpha = TextureCaptureSavePolicy.ShouldMakeOpaque(captureSource, encoder.Format);
 
         PluginServices.Log.Information(
@@ -115,7 +114,7 @@ internal sealed class ViewportCaptureService
             captureSource,
             texture.Width,
             texture.Height,
-            options.Region?.ToString() ?? "<full>",
+            "<captured texture>",
             forceOpaqueAlpha,
             outputPath);
 
@@ -158,14 +157,12 @@ internal sealed class ViewportCaptureService
         var args = new ImGuiViewportTextureArgs
         {
             ViewportId = viewport.ID,
+            AutoUpdate = false,
             TakeBeforeImGuiRender = options.Timing == CaptureTiming.BeforeImGui,
             Uv0 = uv0,
             Uv1 = uv1,
         };
 
-        var encoder = this.encoderService.GetCurrentEncoder();
-        var outputPath = this.pathService.CreateOutputPath(options.Region, encoder.FileExtension);
-
-        return new PreparedViewportCapture(args, outputPath, encoder, viewportWidth, viewportHeight, region);
+        return new PreparedViewportCapture(args, viewportWidth, viewportHeight, region);
     }
 }

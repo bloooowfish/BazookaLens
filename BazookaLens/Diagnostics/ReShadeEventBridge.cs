@@ -18,6 +18,7 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
     private const uint ReShadeApiVersion = 1;
     private const uint GetModuleHandleExFlagUnchangedRefcount = 0x00000002;
     private const uint GetModuleHandleExFlagFromAddress = 0x00000004;
+    private static readonly TimeSpan UiProbeCacheInterval = TimeSpan.FromSeconds(5);
 
     private readonly object gate = new();
     private readonly ReShadeExportProbe exportProbe;
@@ -33,6 +34,8 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
     private EffectsCallback? beginEffectsCallback;
     private EffectsCallback? finishEffectsCallback;
     private PresetPathCallback? setCurrentPresetPathCallback;
+    private EffectRuntimeCallback? presentCallback;
+    private EffectRuntimeCallback? destroyEffectRuntimeCallback;
     private nint[] callbackPointers = [];
     private bool active;
     private bool addonRegistered;
@@ -61,6 +64,12 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
     private ReShadePostEffectsCaptureRequest? pendingPostEffectsCaptureRequest;
     private long postEffectsCaptureCompletedCount;
     private string? lastPostEffectsCaptureError;
+    private bool dofRuntimeApiSupported;
+    private ReShadeRecoveryRequest? pendingRecovery;
+    private DateTimeOffset lastUiProbeUtc;
+    private bool? cachedRuntimeDetected;
+    private string? lastPresetPath;
+    private Action<string?>? activePresetPathCallback;
 
     public ReShadeEventBridge(ReShadeExportProbe exportProbe)
     {
@@ -85,7 +94,7 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
                 var probeResult = this.exportProbe.Probe();
                 var detectedModule = FindDetectedModule(probeResult);
                 if (detectedModule is null)
-                    throw new InvalidOperationException("ReShade addon exports are not available; run /blens reshade-status for module diagnostics.");
+                    throw new ReShadeUnavailableException(probeResult.CandidateModules.Any(candidate => candidate.LooksLikeReShade));
 
                 var processModule = FindProcessModule(detectedModule.BaseAddress)
                     ?? throw new InvalidOperationException($"Detected ReShade module could not be resolved by base address: {FormatPointer(detectedModule.BaseAddress)}.");
@@ -99,6 +108,11 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
                 this.reShadeModuleName = detectedModule.ModuleName;
                 this.reShadeModulePath = detectedModule.ModulePath;
                 this.reShadeModuleBase = detectedModule.BaseAddress;
+                var version = processModule.FileVersionInfo;
+                this.dofRuntimeApiSupported = string.Equals(version.ProductName, "ReShade", StringComparison.OrdinalIgnoreCase) &&
+                    ReShadeRuntimeDofReader.Supports(new Version(version.FileMajorPart, version.FileMinorPart));
+                PluginServices.Log.Information("ReShade automatic DOF inspection: Supported={Supported}, RuntimeVersion={Version}",
+                    this.dofRuntimeApiSupported, version.FileVersion ?? "<unknown>");
                 this.InstallModulePathHookUnsafe(processModule);
 
                 PluginServices.Log.Information(
@@ -191,20 +205,75 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
         }
     }
 
+    public ReShadeUiStatus GetUiStatus()
+    {
+        lock (this.gate)
+        {
+            if (this.active)
+            {
+                return this.dofRuntimeApiSupported
+                    ? new ReShadeUiStatus(
+                        ReShadeUiMode.PostEffectsAutoDof,
+                        "ReShade: Auto DOF",
+                        "Capturing post-effects with automatic qUINT ADOF / CinematicDOF focus stability check.")
+                    : new ReShadeUiStatus(
+                        ReShadeUiMode.PostEffectsFallback,
+                        "ReShade: Post-Effects",
+                        "Capturing post-effects with conservative frame delay (automatic DOF stability check unavailable for this ReShade runtime).");
+            }
+
+            var now = DateTimeOffset.UtcNow;
+            if (!this.cachedRuntimeDetected.HasValue || now - this.lastUiProbeUtc >= UiProbeCacheInterval)
+            {
+                var probeResult = this.exportProbe.Probe();
+                this.cachedRuntimeDetected = probeResult.Detected;
+                this.lastUiProbeUtc = now;
+            }
+
+            return this.cachedRuntimeDetected.Value
+                ? new ReShadeUiStatus(
+                    ReShadeUiMode.DetectedIdle,
+                    "ReShade: Ready",
+                    "ReShade detected. Post-effects capture bridge will auto-start on scaled or post-effects capture.")
+                : new ReShadeUiStatus(
+                    ReShadeUiMode.ViewportOnly,
+                    "Capture: Viewport",
+                    "ReShade addon exports were not detected. Capturing direct viewport output.");
+        }
+    }
+
+    public string? LastPresetPath => Volatile.Read(ref this.lastPresetPath);
+
     public ReShadePostEffectsCaptureRequest ArmNextPostEffectsCapture(
         CaptureRegion? region,
-        ReShadePostEffectsCaptureTarget? expectedTexture)
+        ReShadePostEffectsCaptureTarget? expectedTexture,
+        int extraFrames = 0,
+        nint expectedWindow = 0,
+        bool unchangedResolution = false,
+        int cleanCaptureFrames = 0,
+        Action<ReShadeReadinessSnapshot>? onReadinessUpdated = null,
+        Action<bool>? onCleanCaptureGateChanged = null,
+        Action<string?>? onPresetPathChanged = null)
     {
-        var request = new ReShadePostEffectsCaptureRequest(region, expectedTexture);
+        var request = new ReShadePostEffectsCaptureRequest(
+            region,
+            expectedTexture,
+            waitForReadiness: true,
+            extraFrames,
+            expectedWindow,
+            unchangedResolution,
+            cleanCaptureFrames,
+            onReadinessUpdated,
+            onCleanCaptureGateChanged);
         lock (this.gate)
         {
             if (!this.active)
                 throw new InvalidOperationException("ReShade event bridge is not active.");
             this.lastPostEffectsCaptureError = null;
+            if (Interlocked.CompareExchange(ref this.pendingPostEffectsCaptureRequest, request, null) is not null)
+                throw new InvalidOperationException("A post-ReShade capture request is already pending.");
+            Volatile.Write(ref this.activePresetPathCallback, onPresetPathChanged);
         }
-
-        if (Interlocked.CompareExchange(ref this.pendingPostEffectsCaptureRequest, request, null) is not null)
-            throw new InvalidOperationException("A post-ReShade capture request is already pending.");
 
         PluginServices.Log.Information(
             "ReShade post-effects capture request armed: Region={Region}, ExpectedTexture={ExpectedTexture}",
@@ -232,6 +301,30 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
     {
         this.ClearPendingPostEffectsCaptureRequest(request);
         request.TryCancel();
+    }
+
+    public Task<bool> WaitForRestoredOutputAsync(
+        ReShadePostEffectsCaptureTarget target,
+        nint window,
+        TimeSpan? timeout = null,
+        Action<string?>? onPresetPathChanged = null)
+    {
+        var request = new ReShadeRecoveryRequest(target, window);
+        lock (this.gate)
+        {
+            if (!this.active)
+                return Task.FromResult(false);
+            if (Interlocked.CompareExchange(ref this.pendingRecovery, request, null) is not null)
+                throw new InvalidOperationException("A ReShade recovery wait is already pending.");
+            Volatile.Write(ref this.activePresetPathCallback, onPresetPathChanged);
+        }
+        return request.WaitAsync(
+            () =>
+            {
+                if (ReferenceEquals(Interlocked.CompareExchange(ref this.pendingRecovery, null, request), request))
+                    Volatile.Write(ref this.activePresetPathCallback, null);
+            },
+            timeout);
     }
 
     public void Dispose()
@@ -264,7 +357,8 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
 
     private void ClearPendingPostEffectsCaptureRequest(ReShadePostEffectsCaptureRequest request)
     {
-        Interlocked.CompareExchange(ref this.pendingPostEffectsCaptureRequest, null, request);
+        if (ReferenceEquals(Interlocked.CompareExchange(ref this.pendingPostEffectsCaptureRequest, null, request), request))
+            Volatile.Write(ref this.activePresetPathCallback, null);
     }
 
     private static ReShadeExports LoadExports(nint moduleBase)
@@ -299,6 +393,8 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
         this.finishEffectsCallback = (runtime, commandList, rtv, rtvSrgb) =>
             this.RecordFinishEffectsEvent(runtime, commandList, rtv, rtvSrgb);
         this.setCurrentPresetPathCallback = this.OnSetCurrentPresetPath;
+        this.presentCallback = this.OnPresent;
+        this.destroyEffectRuntimeCallback = runtime => this.RecordEvent(ReShadeObservedEvent.DestroyEffectRuntime, runtime);
 
         this.callbackPointers =
         [
@@ -307,6 +403,8 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
             Marshal.GetFunctionPointerForDelegate(this.beginEffectsCallback),
             Marshal.GetFunctionPointerForDelegate(this.finishEffectsCallback),
             Marshal.GetFunctionPointerForDelegate(this.setCurrentPresetPathCallback),
+            Marshal.GetFunctionPointerForDelegate(this.presentCallback),
+            Marshal.GetFunctionPointerForDelegate(this.destroyEffectRuntimeCallback),
         ];
 
         PluginServices.Log.Information(
@@ -360,6 +458,8 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
         this.RegisterEventUnsafe(ReShadeAddonEvent.ReShadeBeginEffects, this.callbackPointers[2], nameof(ReShadeAddonEvent.ReShadeBeginEffects));
         this.RegisterEventUnsafe(ReShadeAddonEvent.ReShadeFinishEffects, this.callbackPointers[3], nameof(ReShadeAddonEvent.ReShadeFinishEffects));
         this.RegisterEventUnsafe(ReShadeAddonEvent.ReShadeSetCurrentPresetPath, this.callbackPointers[4], nameof(ReShadeAddonEvent.ReShadeSetCurrentPresetPath));
+        this.RegisterEventUnsafe(ReShadeAddonEvent.ReShadePresent, this.callbackPointers[5], nameof(ReShadeAddonEvent.ReShadePresent));
+        this.RegisterEventUnsafe(ReShadeAddonEvent.DestroyEffectRuntime, this.callbackPointers[6], nameof(ReShadeAddonEvent.DestroyEffectRuntime));
     }
 
     private void RegisterEventUnsafe(ReShadeAddonEvent eventId, nint callbackPointer, string eventName)
@@ -375,8 +475,11 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
 
     private void StopUnsafe()
     {
+        Volatile.Write(ref this.activePresetPathCallback, null);
+        Volatile.Write(ref this.lastPresetPath, null);
         var pendingRequest = Interlocked.Exchange(ref this.pendingPostEffectsCaptureRequest, null);
         pendingRequest?.TryCancel();
+        Interlocked.Exchange(ref this.pendingRecovery, null)?.Completion.TrySetCanceled();
 
         foreach (var registeredEvent in this.registeredEvents.AsEnumerable().Reverse())
         {
@@ -427,6 +530,8 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
         this.beginEffectsCallback = null;
         this.finishEffectsCallback = null;
         this.setCurrentPresetPathCallback = null;
+        this.presentCallback = null;
+        this.destroyEffectRuntimeCallback = null;
         this.callbackPointers = [];
         this.exports = default;
         this.active = false;
@@ -494,17 +599,30 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
 
     private void OnSetCurrentPresetPath(nint runtime, byte* path)
     {
-        string? presetPath = null;
+        string? rawPresetPath = null;
+        string? logPresetPath;
         try
         {
-            presetPath = path is null ? "<null>" : Marshal.PtrToStringUTF8((nint)path);
+            rawPresetPath = path is null ? null : Marshal.PtrToStringUTF8((nint)path);
+            logPresetPath = rawPresetPath ?? "<null>";
         }
         catch (Exception ex)
         {
-            presetPath = $"<preset-path-error:{ex.GetType().Name}>";
+            logPresetPath = $"<preset-path-error:{ex.GetType().Name}>";
         }
 
-        this.RecordEvent(ReShadeObservedEvent.ReShadeSetCurrentPresetPath, runtime, $"PresetPath={presetPath ?? "<null>"}");
+        Volatile.Write(ref this.lastPresetPath, rawPresetPath);
+        var callback = Volatile.Read(ref this.activePresetPathCallback);
+        try
+        {
+            callback?.Invoke(rawPresetPath);
+        }
+        catch (Exception ex)
+        {
+            PluginServices.Log.Warning(ex, "ReShade preset path callback failed.");
+        }
+
+        this.RecordEvent(ReShadeObservedEvent.ReShadeSetCurrentPresetPath, runtime, $"PresetPath={logPresetPath}");
     }
 
     private void RecordFinishEffectsEvent(nint runtime, nint commandList, ulong rtv, ulong rtvSrgb)
@@ -517,56 +635,98 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
             runtime,
             $"CommandList={FormatPointer(commandList)}, Rtv=0x{rtv:X}, RtvSrgb=0x{rtvSrgb:X}");
 
-        this.TryCompletePostEffectsCapture(rtv, rtvSrgb);
+        this.TryCompletePostEffectsCapture(runtime, rtv, rtvSrgb);
+        var recovery = Volatile.Read(ref this.pendingRecovery);
+        if (recovery is not null && (rtv != 0 || rtvSrgb != 0))
+        {
+            try
+            {
+                if (this.dofRuntimeApiSupported && !ReShadeRuntimeDofReader.MatchesWindow(runtime, recovery.Window))
+                    return;
+                var size = ReShadePostEffectsTextureCopier.GetDimensions(rtv != 0 ? rtv : rtvSrgb);
+                recovery.Observe(runtime, size.Width, size.Height, Stopwatch.GetElapsedTime(0));
+            }
+            catch (Exception ex) { recovery.Completion.TrySetException(ex); }
+        }
     }
 
-    private void TryCompletePostEffectsCapture(ulong rtv, ulong rtvSrgb)
+    private void OnPresent(nint runtime)
+    {
+        try
+        {
+            var request = Volatile.Read(ref this.pendingPostEffectsCaptureRequest);
+            if (request is null || !this.dofRuntimeApiSupported ||
+                !ReShadeRuntimeDofReader.MatchesWindow(runtime, request.ExpectedWindow) ||
+                ReShadeRuntimeDofReader.EffectsEnabled(runtime))
+                return;
+            if (ReferenceEquals(Interlocked.CompareExchange(ref this.pendingPostEffectsCaptureRequest, null, request), request))
+            {
+                Volatile.Write(ref this.activePresetPathCallback, null);
+                request.TrySetException(new ReShadeEffectsDisabledException());
+            }
+        }
+        catch (Exception ex)
+        {
+            PluginServices.Log.Warning(ex, "Could not inspect ReShade effects state.");
+        }
+    }
+
+    private void TryCompletePostEffectsCapture(nint runtime, ulong rtv, ulong rtvSrgb)
     {
         var request = Volatile.Read(ref this.pendingPostEffectsCaptureRequest);
         if (request is null)
             return;
+        if (rtv == 0 && rtvSrgb == 0)
+            return;
 
         try
         {
-            var result = this.CopyPostEffectsTexture(rtv, rtvSrgb, request.Region, request.ExpectedTexture, out var skipped);
-            if (result is null)
+            var now = Stopwatch.GetElapsedTime(0);
+            if (this.dofRuntimeApiSupported && !ReShadeRuntimeDofReader.MatchesWindow(runtime, request.ExpectedWindow))
+                return;
+            var dimensions = ReShadePostEffectsTextureCopier.GetDimensions(rtv != 0 ? rtv : rtvSrgb);
+            if (request.ExpectedTexture is { } expected && !expected.Matches(dimensions.Width, dimensions.Height))
             {
-                var skippedCount = skipped is { } skip
-                    ? request.RecordTextureSizeMismatch(skip.ActualWidth, skip.ActualHeight)
-                    : 0;
-                if (ReShadeEventBridgeLogPolicy.ShouldLogSkippedPostEffectsCapture(skippedCount))
+                request.RecordTextureSizeMismatch(dimensions.Width, dimensions.Height);
+                request.Invalidate(runtime, now);
+                return;
+            }
+            if (request.ObserveFrame(runtime, now,
+                () => this.dofRuntimeApiSupported ? ReShadeRuntimeDofReader.Read(runtime) : ReShadeDofProfile.Unsupported,
+                () => this.CopyCaptureFrame(request, rtv, rtvSrgb)))
+            {
+                this.ClearPendingPostEffectsCaptureRequest(request);
+                Interlocked.Increment(ref this.postEffectsCaptureCompletedCount);
+                var snapshot = request.LastReadinessSnapshot;
+                PluginServices.Log.Information(
+                    "Verified ReShade post-effects capture completed: Frames={Frames}, ActiveDof={ActiveDof}, MeasuredFocus={MeasuredFocus}, EarlyLocking={EarlyLocking}.",
+                    snapshot?.CurrentFrames ?? 0,
+                    snapshot?.ActiveDofName ?? "<none/fallback>",
+                    snapshot?.MeasuredFocus?.ToString("0.000000", System.Globalization.CultureInfo.InvariantCulture) ?? "<none>",
+                    snapshot?.IsEarlyLocking ?? false);
+            }
+            else if (!request.Task.IsCompleted && request.LastReadinessSnapshot is { } snap)
+            {
+                if (!snap.Loading && request.TryMarkInitialProfileLogged())
+                {
+                    PluginServices.Log.Information(
+                        "ReShade capture readiness initialized: ActiveDof={ActiveDof}, TargetFrames={TargetFrames}, CleanCaptureFrames={CleanCaptureFrames}.",
+                        snap.ActiveDofName ?? "<none/fallback>",
+                        snap.TargetFrames,
+                        request.CleanCaptureFrames);
+                }
+                else if (request.TryMarkPeriodicDiagnosticLog(now, TimeSpan.FromSeconds(5)))
                 {
                     PluginServices.Log.Debug(
-                        "ReShade post-effects capture request skipped finish-effects texture: SkippedCount={SkippedCount}, ExpectedTexture={ExpectedTexture}, Reason={Reason}",
-                        skippedCount,
-                        request.ExpectedTexture?.ToString() ?? "<any>",
-                        skipped?.Reason ?? "<none>");
+                        "ReShade capture wait status: Frames={CurrentFrames}/{TargetFrames}, Stable={StableSamples}/{RequiredStableSamples}, Focus={MeasuredFocus}, CleanGate={CleanGate}, Reason={Reason}",
+                        snap.CurrentFrames,
+                        snap.TargetFrames,
+                        snap.StableSamples,
+                        snap.RequiredStableSamples,
+                        snap.MeasuredFocus?.ToString("0.000000", System.Globalization.CultureInfo.InvariantCulture) ?? "<none>",
+                        request.InCleanCaptureGate,
+                        snap.Reason);
                 }
-
-                return;
-            }
-
-            if (!ReferenceEquals(Interlocked.CompareExchange(ref this.pendingPostEffectsCaptureRequest, null, request), request))
-            {
-                result.Value.Texture.Dispose();
-                return;
-            }
-
-            this.lastFinishEffectsRtvDescription = result.Value.PrimaryInspection?.ToString() ?? this.lastFinishEffectsRtvDescription;
-            this.lastFinishEffectsRtvSrgbDescription = result.Value.SrgbInspection?.ToString() ?? this.lastFinishEffectsRtvSrgbDescription;
-
-            if (request.TryComplete(result.Value.Texture))
-            {
-                var completedCount = Interlocked.Increment(ref this.postEffectsCaptureCompletedCount);
-                PluginServices.Log.Information(
-                    "ReShade post-effects capture request completed: CompletedCount={CompletedCount}, Texture={Width}x{Height}",
-                    completedCount,
-                    result.Value.Texture.Width,
-                    result.Value.Texture.Height);
-            }
-            else
-            {
-                result.Value.Texture.Dispose();
             }
         }
         catch (Exception ex)
@@ -574,10 +734,25 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
             if (!ReferenceEquals(Interlocked.CompareExchange(ref this.pendingPostEffectsCaptureRequest, null, request), request))
                 return;
 
+            Volatile.Write(ref this.activePresetPathCallback, null);
             this.lastPostEffectsCaptureError = $"{ex.GetType().Name}: {ex.Message}";
             request.TrySetException(ex);
             PluginServices.Log.Warning(ex, "ReShade post-effects capture request failed.");
         }
+    }
+
+    private D3D11ShaderResourceTextureWrap? CopyCaptureFrame(ReShadePostEffectsCaptureRequest request, ulong rtv, ulong rtvSrgb)
+    {
+        var result = this.CopyPostEffectsTexture(rtv, rtvSrgb, request.Region, request.ExpectedTexture, out var skipped);
+        if (result is null)
+        {
+            if (skipped is { } mismatch)
+                request.RecordTextureSizeMismatch(mismatch.ActualWidth, mismatch.ActualHeight);
+            return null;
+        }
+        this.lastFinishEffectsRtvDescription = result.Value.PrimaryInspection?.ToString() ?? this.lastFinishEffectsRtvDescription;
+        this.lastFinishEffectsRtvSrgbDescription = result.Value.SrgbInspection?.ToString() ?? this.lastFinishEffectsRtvSrgbDescription;
+        return result.Value.Texture;
     }
 
     private PostEffectsCopyResult? CopyPostEffectsTexture(
@@ -636,6 +811,11 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
     {
         try
         {
+            if (eventType is ReShadeObservedEvent.InitEffectRuntime or ReShadeObservedEvent.DestroyEffectRuntime or ReShadeObservedEvent.ReShadeReloadedEffects or ReShadeObservedEvent.ReShadeSetCurrentPresetPath)
+            {
+                Volatile.Read(ref this.pendingPostEffectsCaptureRequest)?.Invalidate(runtime, Stopwatch.GetElapsedTime(0));
+                Volatile.Read(ref this.pendingRecovery)?.Invalidate(runtime);
+            }
             var total = Interlocked.Increment(ref this.totalEventCount);
             switch (eventType)
             {
@@ -827,15 +1007,18 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
     private enum ReShadeAddonEvent : uint
     {
         InitEffectRuntime = 9,
+        DestroyEffectRuntime = 10,
         ReShadeBeginEffects = 76,
         ReShadeFinishEffects = 77,
         ReShadeReloadedEffects = 78,
         ReShadeSetCurrentPresetPath = 84,
+        ReShadePresent = 75,
     }
 
     private enum ReShadeObservedEvent
     {
         InitEffectRuntime,
+        DestroyEffectRuntime,
         ReShadeBeginEffects,
         ReShadeFinishEffects,
         ReShadeReloadedEffects,

@@ -6,7 +6,7 @@ namespace BazookaLens.Diagnostics;
 
 internal static class ReShadePostEffectsCapturePolicy
 {
-    public static TimeSpan CaptureTimeout { get; } = TimeSpan.FromSeconds(12);
+    public static TimeSpan CaptureTimeout { get; } = TimeSpan.FromMinutes(3);
 
     public static bool ShouldTryPostEffectsCaptureWithoutResize(CaptureTiming timing, bool bridgeActive)
     {
@@ -20,7 +20,6 @@ internal static class ReShadePostEffectsCapturePolicy
         ReShadeEventCounts afterSettle)
     {
         return timing == CaptureTiming.AfterImGui &&
-               bridgeActive &&
-               afterSettle.FinishEffects > beforeSettle.FinishEffects;
+               bridgeActive;
     }
 }

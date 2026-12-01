@@ -439,8 +439,8 @@ internal sealed class CommandRouter
             this.closeRegionEditorForCapture();
             var output = await this.captureCoordinator.CaptureAsync(options, this.unloadToken).ConfigureAwait(false);
 
-            PluginServices.ChatGui.Print($"Bazooka Lens: saved {Path.GetFileName(output)}. Use /blens open-folder to view captures.");
-            PluginServices.Log.Information("Command {CommandId} capture saved: {Path}", commandId, output);
+            PluginServices.ChatGui.Print($"Bazooka Lens: {output.Message}");
+            PluginServices.Log.Information("Command {CommandId} capture saved: {Path}", commandId, output.OutputPath);
         }
         catch (OperationCanceledException) when (this.unloadToken.IsCancellationRequested)
         {
@@ -468,8 +468,8 @@ internal sealed class CommandRouter
                 .CaptureFromConfiguredSettingsAsync(scaleOverride, requireInteractiveAvailability: false, cancellationToken: this.unloadToken)
                 .ConfigureAwait(false);
 
-            PluginServices.ChatGui.Print($"Bazooka Lens: saved {Path.GetFileName(output)}. Use /blens open-folder to view captures.");
-            PluginServices.Log.Information("Command {CommandId} shoot saved: {Path}", commandId, output);
+            PluginServices.ChatGui.Print($"Bazooka Lens: {output.Message}");
+            PluginServices.Log.Information("Command {CommandId} shoot saved: {Path}", commandId, output.OutputPath);
         }
         catch (OperationCanceledException) when (this.unloadToken.IsCancellationRequested)
         {
