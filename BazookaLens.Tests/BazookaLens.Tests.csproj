@@ -32,6 +32,10 @@
       <HintPath>$(APPDATA)\XIVLauncher\addon\Hooks\dev\Dalamud.Bindings.ImGui.dll</HintPath>
       <Private>true</Private>
     </Reference>
+    <Reference Include="TerraFX.Interop.Windows">
+      <HintPath>$(APPDATA)\XIVLauncher\addon\Hooks\dev\TerraFX.Interop.Windows.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
   </ItemGroup>
 
 </Project>
