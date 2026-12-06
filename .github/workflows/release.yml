@@ -60,7 +60,7 @@ jobs:
       - name: Validate and stage release asset
         shell: pwsh
         run: |
-          $zipPath = Join-Path $env:GITHUB_WORKSPACE 'BazookaLens\bin\x64\Release\BazookaLens\latest.zip'
+          $zipPath = Join-Path $env:GITHUB_WORKSPACE 'BazookaLens\bin\Release\BazookaLens\latest.zip'
           if (-not (Test-Path -LiteralPath $zipPath)) {
             throw "Build did not produce expected plugin package: $zipPath"
           }

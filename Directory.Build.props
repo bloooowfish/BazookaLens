@@ -1,0 +1,6 @@
+<Project>
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'BazookaLens' or '$(MSBuildProjectName)' == 'BazookaLens.Tests'">
+    <Platform Condition="'$(Platform)' == '' and '$(MSBuildProjectName)' == 'BazookaLens'">x64</Platform>
+    <AppendPlatformToOutputPath>false</AppendPlatformToOutputPath>
+  </PropertyGroup>
+</Project>
