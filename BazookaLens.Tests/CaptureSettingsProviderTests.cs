@@ -91,4 +91,18 @@ public sealed class CaptureSettingsProviderTests
         config.WaitPolicy = ReShadeWaitPolicy.Long;
         Assert.Equal(ReShadeWaitPolicy.Fast, options.WaitPolicy);
     }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void KeepGameUiInvertsHideGameUiInShootOptions(bool keepGameUi, bool expectedHideGameUi)
+    {
+        var config = new Configuration { KeepGameUi = keepGameUi };
+        var provider = new CaptureSettingsProvider(config);
+
+        var options = provider.CreateShootOptions(scaleOverride: null);
+
+        Assert.Equal(expectedHideGameUi, options.HideGameUi);
+        Assert.Equal(CaptureTiming.AfterImGui, options.Timing);
+    }
 }

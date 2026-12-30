@@ -24,7 +24,8 @@ internal sealed record CaptureToastNotification(
     string Title,
     string Detail,
     DateTimeOffset CreatedUtc,
-    TimeSpan Duration);
+    TimeSpan Duration,
+    Guid? HistoryEntryId = null);
 
 internal readonly record struct CaptureProgressSnapshot(
     bool IsActive,
@@ -250,12 +251,18 @@ internal sealed class CaptureProgressState
             this.lastShutterFlashUtc = now;
     }
 
-    public void ShowToast(CaptureToastKind kind, string title, string detail, TimeSpan? duration = null, DateTimeOffset? nowUtc = null)
+    public void ShowToast(
+        CaptureToastKind kind,
+        string title,
+        string detail,
+        TimeSpan? duration = null,
+        DateTimeOffset? nowUtc = null,
+        Guid? historyEntryId = null)
     {
         var now = nowUtc ?? DateTimeOffset.UtcNow;
         var resolvedDuration = duration ?? DefaultToastDuration;
         lock (this.gate)
-            this.activeToast = new CaptureToastNotification(kind, title, detail, now, resolvedDuration);
+            this.activeToast = new CaptureToastNotification(kind, title, detail, now, resolvedDuration, historyEntryId);
     }
 
     public void EndCapture()

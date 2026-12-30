@@ -7,6 +7,8 @@ using BazookaLens.Capture;
 using BazookaLens.Commands;
 using BazookaLens.Diagnostics;
 using BazookaLens.UI;
+using BazookaLens.UI.Actions;
+using BazookaLens.UI.State;
 using BazookaLens.Windows;
 using Dalamud.Game.Command;
 using Dalamud.IoC;
@@ -50,6 +52,9 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService]
     internal static IKeyState KeyState { get; private set; } = null!;
 
+    [PluginService]
+    internal static IClientState ClientState { get; private set; } = null!;
+
     private readonly CancellationTokenSource unloadCts = new();
     private readonly WindowSystem windowSystem = new("BazookaLens");
     private readonly RuntimeStatusService statusService;
@@ -67,8 +72,14 @@ public sealed class Plugin : IDalamudPlugin
     private readonly OwnUiSuppressionController ownUiSuppressionController = new();
     private readonly CaptureRequestService captureRequestService;
     private readonly CapturePathService pathService;
+    private readonly CaptureDraftState captureDraftState;
+    private readonly TextInputFocusTracker textInputFocusTracker;
+    private readonly CaptureOutputActions captureOutputActions;
+    private readonly GposeAutoOpenPolicy gposeAutoOpenPolicy;
     private readonly HotkeyService hotkeyService;
     private readonly BazookaLensWindow mainWindow;
+    private readonly SettingsWindow settingsWindow;
+    private readonly MiniViewfinderWindow miniViewfinderWindow;
     private readonly RegionOverlayWindow regionOverlayWindow;
     private readonly FramingPreviewOverlayWindow framingPreviewOverlayWindow;
     private readonly ShortcutCaptureOverlayWindow shortcutCaptureOverlayWindow;
@@ -126,7 +137,10 @@ public sealed class Plugin : IDalamudPlugin
             saveQueue: this.saveQueue,
             jpegQualityProvider: () => this.configuration.JpegQuality,
             autoCopyFileProvider: () => this.configuration.AutoCopyFileOnCapture);
-        this.regionOverlayWindow = new RegionOverlayWindow(this.configuration, this.ownUiSuppressionController);
+        this.regionOverlayWindow = new RegionOverlayWindow(
+            this.configuration,
+            this.ownUiSuppressionController,
+            () => this.captureUiState.IsTextInputActive);
         this.framingPreviewOverlayWindow = new FramingPreviewOverlayWindow(
             this.configuration,
             this.ownUiSuppressionController,
@@ -149,7 +163,45 @@ public sealed class Plugin : IDalamudPlugin
             () => this.configuration.ShowCaptureProgressHud,
             () => this.configuration.EnableShutterFlash,
             () => this.configuration.ShowCompletionToast,
-            cancelShortcutLabelProvider: () => this.configuration.Shortcut?.ToString());
+            cancelShortcutLabelProvider: () => this.configuration.Shortcut?.ToString(),
+            toastPositionProvider: () => this.configuration.ToastPosition,
+            showToastThumbnailProvider: () => this.configuration.ShowToastThumbnail,
+            toastThumbnailProvider: null,
+            isReShadeActiveProvider: () => this.reShadeEventBridge.IsActive);
+
+        this.captureDraftState = new CaptureDraftState(this.configuration, this.pathService);
+        this.textInputFocusTracker = new TextInputFocusTracker(this.captureUiState);
+        this.captureOutputActions = new CaptureOutputActions(
+            this.pathService,
+            this.CopyCapturedFileToClipboard,
+            this.ExportShareJpgAsync);
+        this.gposeAutoOpenPolicy = new GposeAutoOpenPolicy(ClientState.IsGPosing);
+
+        this.settingsWindow = new SettingsWindow(
+            this.configuration,
+            this.ownUiSuppressionController,
+            this.pathService,
+            this.captureDraftState,
+            this.textInputFocusTracker,
+            this.captureOutputActions,
+            this.shortcutCaptureOverlayWindow,
+            testShutterSound: () => this.shutterSoundService.TryPlayNativeShutterSound(),
+            diagnosticsSnapshotProvider: () => this.reShadeEventBridge.GetDiagnosticsSnapshot(),
+            refreshReShadeAsync: this.RefreshReShadeDiagnosticsAsync,
+            restoreDisplayAsync: this.RestoreDisplayFromUiAsync,
+            restoreUiAsync: this.RestoreUiFromUiAsync,
+            buildDiagnosticReport: this.BuildDiagnosticReport);
+        this.miniViewfinderWindow = new MiniViewfinderWindow(
+            this.configuration,
+            this.ownUiSuppressionController,
+            this.captureUiState,
+            this.captureDraftState,
+            this.captureOutputActions,
+            this.RunGuiCaptureAsync,
+            () => this.reShadeEventBridge.GetUiStatus(),
+            isSaveQueueFullProvider: () => this.saveQueue.IsFull,
+            onExpandToMain: this.SwitchFromMiniToMain,
+            onManualClose: this.gposeAutoOpenPolicy.NotifyManualClose);
         this.mainWindow = new BazookaLensWindow(
             this.configuration,
             this.RunGuiCaptureAsync,
@@ -159,31 +211,32 @@ public sealed class Plugin : IDalamudPlugin
             this.shortcutCaptureOverlayWindow,
             this.framingPreviewOverlayWindow,
             () => this.reShadeEventBridge.GetUiStatus(),
-            testShutterSound: () => this.shutterSoundService.TryPlayNativeShutterSound(),
             cancelCapture: this.captureRequestService.TryCancelCurrentCapture,
             pendingSaveCountProvider: () => this.saveQueue.PendingCount,
             isSaveQueueFullProvider: () => this.saveQueue.IsFull,
             currentSavingFileProvider: () => this.saveQueue.CurrentSavingFileName,
-            copyFileToClipboard: this.CopyCapturedFileToClipboard,
-            exportShareJpgAsync: this.ExportShareJpgAsync,
-            diagnosticsSnapshotProvider: () => this.reShadeEventBridge.GetDiagnosticsSnapshot(),
-            refreshReShadeAsync: this.RefreshReShadeDiagnosticsAsync,
-            restoreDisplayAsync: this.RestoreDisplayFromUiAsync,
-            restoreUiAsync: this.RestoreUiFromUiAsync,
-            buildDiagnosticReport: this.BuildDiagnosticReport);
+            draftState: this.captureDraftState,
+            focusTracker: this.textInputFocusTracker,
+            outputActions: this.captureOutputActions,
+            toggleSettingsUi: this.ToggleSettingsUi,
+            switchToMiniBar: this.SwitchFromMainToMini);
 
         this.windowSystem.AddWindow(this.mainWindow);
+        this.windowSystem.AddWindow(this.settingsWindow);
+        this.windowSystem.AddWindow(this.miniViewfinderWindow);
         this.windowSystem.AddWindow(this.shortcutCaptureOverlayWindow);
         this.windowSystem.AddWindow(this.regionOverlayWindow);
         this.windowSystem.AddWindow(this.framingPreviewOverlayWindow);
         this.windowSystem.AddWindow(this.captureFeedbackOverlayWindow);
         this.ownUiSuppressionController.Register(this.mainWindow);
+        this.ownUiSuppressionController.Register(this.settingsWindow);
+        this.ownUiSuppressionController.Register(this.miniViewfinderWindow);
         this.ownUiSuppressionController.Register(this.regionOverlayWindow);
         this.ownUiSuppressionController.Register(this.framingPreviewOverlayWindow);
         this.ownUiSuppressionController.Register(this.shortcutCaptureOverlayWindow);
         PluginInterface.UiBuilder.Draw += this.windowSystem.Draw;
         PluginInterface.UiBuilder.OpenMainUi += this.ToggleMainUi;
-        PluginInterface.UiBuilder.OpenConfigUi += this.ToggleMainUi;
+        PluginInterface.UiBuilder.OpenConfigUi += this.ToggleSettingsUi;
 
         this.hotkeyService = new HotkeyService(
             KeyState,
@@ -194,7 +247,7 @@ public sealed class Plugin : IDalamudPlugin
             this.RunHotkeyCaptureAsync,
             isCapturingProvider: () => this.captureUiState.IsCapturing,
             onCancelCapture: this.captureRequestService.TryCancelCurrentCapture);
-        Framework.Update += this.hotkeyService.OnFrameworkUpdate;
+        Framework.Update += this.OnFrameworkUpdate;
 
         this.commandRouter = new CommandRouter(
             this.statusService,
@@ -220,7 +273,39 @@ public sealed class Plugin : IDalamudPlugin
 
     private void ToggleMainUi() => this.mainWindow.Toggle();
 
+    private void ToggleSettingsUi() => this.settingsWindow.Toggle();
+
     private void OpenMainUi() => this.mainWindow.IsOpen = true;
+
+    private void SwitchFromMainToMini()
+    {
+        this.mainWindow.IsOpen = false;
+        this.gposeAutoOpenPolicy.NotifyManualOpen();
+        this.miniViewfinderWindow.IsOpen = true;
+    }
+
+    private void SwitchFromMiniToMain()
+    {
+        this.miniViewfinderWindow.IsOpen = false;
+        this.gposeAutoOpenPolicy.NotifyManualClose();
+        this.mainWindow.IsOpen = true;
+    }
+
+    private void OnFrameworkUpdate(IFramework framework)
+    {
+        this.hotkeyService.OnFrameworkUpdate(framework);
+
+        var action = this.gposeAutoOpenPolicy.Update(
+            ClientState.IsGPosing,
+            this.configuration.MiniBarAutoOpenInGpose,
+            this.configuration.MiniBarAutoCloseOnLeaveGpose,
+            this.miniViewfinderWindow.IsOpen,
+            this.mainWindow.IsOpen);
+        if (action == GposeMiniBarAction.OpenMiniBar)
+            this.miniViewfinderWindow.IsOpen = true;
+        else if (action == GposeMiniBarAction.CloseMiniBar)
+            this.miniViewfinderWindow.IsOpen = false;
+    }
 
     private async Task<string> SaveQueuedJobAsync(CaptureSaveJob job, CancellationToken cancellationToken)
     {
@@ -448,12 +533,14 @@ public sealed class Plugin : IDalamudPlugin
         this.captureCoordinator.RequestUnload();
         this.unloadCts.Cancel();
 
-        Framework.Update -= this.hotkeyService.OnFrameworkUpdate;
+        Framework.Update -= this.OnFrameworkUpdate;
         PluginInterface.UiBuilder.Draw -= this.windowSystem.Draw;
         PluginInterface.UiBuilder.OpenMainUi -= this.ToggleMainUi;
-        PluginInterface.UiBuilder.OpenConfigUi -= this.ToggleMainUi;
+        PluginInterface.UiBuilder.OpenConfigUi -= this.ToggleSettingsUi;
         this.windowSystem.RemoveAllWindows();
         this.mainWindow.Dispose();
+        this.settingsWindow.Dispose();
+        this.miniViewfinderWindow.Dispose();
         this.regionOverlayWindow.Dispose();
         this.framingPreviewOverlayWindow.Dispose();
         this.shortcutCaptureOverlayWindow.Dispose();

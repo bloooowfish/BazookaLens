@@ -1,3 +1,4 @@
+using BazookaLens.UI.State;
 using BazookaLens.Windows;
 
 namespace BazookaLens.Tests;
@@ -7,32 +8,33 @@ public sealed class ScaleUiTests
     [Fact]
     public void ScaleControlsDoNotRenderApplyButton()
     {
-        Assert.DoesNotContain("Apply##Scale", ReadMainWindowSource(), StringComparison.Ordinal);
+        var source = ReadMainAndScaleSources();
+        Assert.DoesNotContain("Apply##Scale", source, StringComparison.Ordinal);
     }
 
     [Fact]
     public void ScaleControlsExposeExpandedPresetButtons()
     {
-        var source = ReadMainWindowSource();
+        var source = ReadScaleSectionSource();
 
         foreach (var preset in new[] { "\"1x\"", "\"1.5x\"", "\"2x\"", "\"2.5x\"", "\"3x\"" })
             Assert.Contains(preset, source, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void ScaleControlsHighlightActivePresetButton()
+    public void ScaleControlsHighlightActivePresetButtonWithSharedAccentTheme()
     {
-        var source = ReadMainWindowSource();
+        var source = ReadScaleSectionSource();
 
-        Assert.Contains("var isActive = Math.Abs(this.configuration.Scale - scale) < 0.001;", source, StringComparison.Ordinal);
-        Assert.Contains("ImGui.PushStyleColor(ImGuiCol.Button, ActiveButtonColor);", source, StringComparison.Ordinal);
+        Assert.Contains("var isActive = Math.Abs(configuration.Scale - scale) < 0.001;", source, StringComparison.Ordinal);
+        Assert.Contains("ImGui.PushStyleColor(ImGuiCol.Button, BazookaLensTheme.AccentPrimary);", source, StringComparison.Ordinal);
         Assert.Contains("ImGui.PopStyleColor(3);", source, StringComparison.Ordinal);
     }
 
     [Fact]
     public void ScaleControlsDisablePresetsAboveMaxSafeScaleWithTooltip()
     {
-        var source = ReadMainWindowSource();
+        var source = ReadScaleSectionSource();
 
         Assert.Contains("CaptureScalePolicy.ExceedsSafeScale(scale, maxSafeScale)", source, StringComparison.Ordinal);
         Assert.Contains("ImGuiHoveredFlags.AllowWhenDisabled", source, StringComparison.Ordinal);
@@ -40,44 +42,37 @@ public sealed class ScaleUiTests
     }
 
     [Fact]
-    public void CustomScaleInputSubmitsOnEnter()
+    public void CustomScaleInputSubmitsOnEnterAndDeactivateAfterEdit()
     {
-        var source = ReadMainWindowSource();
+        var source = ReadScaleSectionSource();
 
         Assert.Contains("ImGuiInputTextFlags.EnterReturnsTrue", source, StringComparison.Ordinal);
-        Assert.Contains("var commitDraft = submitted ||", source, StringComparison.Ordinal);
-        Assert.Contains("this.ApplyScaleDraft(maxSafeScale);", source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void CustomScaleInputCommitsWhenFocusLeavesAfterEdit()
-    {
-        var source = ReadMainWindowSource();
-
         Assert.Contains("ImGui.IsItemDeactivatedAfterEdit()", source, StringComparison.Ordinal);
         Assert.Contains("var commitDraft = submitted || ImGui.IsItemDeactivatedAfterEdit();", source, StringComparison.Ordinal);
-        Assert.Contains("if (commitDraft)", source, StringComparison.Ordinal);
+        Assert.Contains("draftState.TryCommitScaleDraft(configuration, maxSafeScale, captureUiState);", source, StringComparison.Ordinal);
     }
 
     [Fact]
     public void ScaleControlsDisplayDynamicMaxSafeScale()
     {
-        var source = ReadMainWindowSource();
+        var source = ReadScaleSectionSource();
 
-        Assert.Contains("Max = {FormatScale(maxSafeScale)}", source, StringComparison.Ordinal);
+        Assert.Contains("Max = {CaptureDraftState.FormatScale(maxSafeScale)}x", source, StringComparison.Ordinal);
         Assert.Contains("CaptureScalePolicy.MaxScale", source, StringComparison.Ordinal);
     }
 
     [Fact]
     public void ShootButtonUsesButtonCaptureGateDeviceLimitAndOnCloseResetsDraftState()
     {
-        var source = ReadMainWindowSource();
+        var mainSource = ReadMainWindowSource();
+        var draftSource = ReadDraftStateSource();
 
-        Assert.Contains("this.captureUiState.CanTriggerButtonCapture && !summary.ExceedsDeviceLimit", source, StringComparison.Ordinal);
-        Assert.Contains("summary.BlockingError is { } blockingError", source, StringComparison.Ordinal);
-        Assert.Contains("public override void OnClose()", source, StringComparison.Ordinal);
-        Assert.Contains("this.captureUiState.HasInvalidScaleDraft = false;", source, StringComparison.Ordinal);
-        Assert.Contains("this.captureUiState.IsTextInputActive = false;", source, StringComparison.Ordinal);
+        Assert.Contains("this.captureUiState.CanTriggerButtonCapture && !summary.ExceedsDeviceLimit", mainSource, StringComparison.Ordinal);
+        Assert.Contains("summary.BlockingError is { } blockingError", mainSource, StringComparison.Ordinal);
+        Assert.Contains("public override void OnClose()", mainSource, StringComparison.Ordinal);
+        Assert.Contains("this.focusTracker.ClearSource(TextInputFocusTracker.MainWindowSource);", mainSource, StringComparison.Ordinal);
+        Assert.Contains("this.draftState.ResetMainWindowDraftsOnClose(this.configuration, this.captureUiState);", mainSource, StringComparison.Ordinal);
+        Assert.Contains("captureUiState.HasInvalidScaleDraft = false;", draftSource, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -94,6 +89,8 @@ public sealed class ScaleUiTests
         Assert.True(ok);
         Assert.Null(error);
         Assert.Equal(expectedScale, parsed, precision: 6);
+        Assert.True(CaptureDraftState.TryParseScaleDraft(input, maxSafeScale, out var draftParsed, out _));
+        Assert.Equal(expectedScale, draftParsed, precision: 6);
     }
 
     [Theory]
@@ -112,17 +109,23 @@ public sealed class ScaleUiTests
         Assert.Contains(expectedErrorFragment, error, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static string ReadMainWindowSource()
+    private static string ReadMainAndScaleSources() => ReadMainWindowSource() + "\n" + ReadScaleSectionSource();
+
+    private static string ReadMainWindowSource() => ReadRepoFile("BazookaLens", "Windows", "BazookaLensWindow.cs");
+
+    private static string ReadScaleSectionSource() => ReadRepoFile("BazookaLens", "Windows", "Sections", "ScaleSectionRenderer.cs");
+
+    private static string ReadDraftStateSource() => ReadRepoFile("BazookaLens", "UI", "State", "CaptureDraftState.cs");
+
+    private static string ReadRepoFile(params string[] segments)
     {
-        var path = Path.GetFullPath(Path.Combine(
-            AppContext.BaseDirectory,
-            "..",
-            "..",
-            "..",
-            "..",
-            "BazookaLens",
-            "Windows",
-            "BazookaLensWindow.cs"));
-        return File.ReadAllText(path);
+        var parts = new string[segments.Length + 5];
+        parts[0] = AppContext.BaseDirectory;
+        parts[1] = "..";
+        parts[2] = "..";
+        parts[3] = "..";
+        parts[4] = "..";
+        Array.Copy(segments, 0, parts, 5, segments.Length);
+        return File.ReadAllText(Path.GetFullPath(Path.Combine(parts)));
     }
 }

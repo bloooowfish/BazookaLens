@@ -45,20 +45,21 @@ public sealed class CaptureFeedbackOverlayTests
             state,
             () => true,
             () => true,
-            () => true);
+            () => true,
+            reducedMotionProvider: () => false);
 
         Assert.False(window.DrawConditions());
     }
 
     [Fact]
-    public void DrawConditionsRespectsEachTogglePredicate()
+    public void DrawConditionsRespectsEachTogglePredicateAndReducedMotion()
     {
         var now = DateTimeOffset.UtcNow;
 
         var progressOnlyState = new CaptureProgressState();
         progressOnlyState.BeginCapture(1920, 1080, 3840, 2160, now);
-        using (var hidden = new CaptureFeedbackOverlayWindow(progressOnlyState, () => false, () => true, () => true))
-        using (var shown = new CaptureFeedbackOverlayWindow(progressOnlyState, () => true, () => false, () => false))
+        using (var hidden = new CaptureFeedbackOverlayWindow(progressOnlyState, () => false, () => true, () => true, reducedMotionProvider: () => false))
+        using (var shown = new CaptureFeedbackOverlayWindow(progressOnlyState, () => true, () => false, () => false, reducedMotionProvider: () => false))
         {
             Assert.False(hidden.DrawConditions());
             Assert.True(shown.DrawConditions());
@@ -66,17 +67,19 @@ public sealed class CaptureFeedbackOverlayTests
 
         var flashOnlyState = new CaptureProgressState();
         flashOnlyState.TriggerShutterFlash(now);
-        using (var hidden = new CaptureFeedbackOverlayWindow(flashOnlyState, () => true, () => false, () => true))
-        using (var shown = new CaptureFeedbackOverlayWindow(flashOnlyState, () => false, () => true, () => false))
+        using (var hidden = new CaptureFeedbackOverlayWindow(flashOnlyState, () => true, () => false, () => true, reducedMotionProvider: () => false))
+        using (var shown = new CaptureFeedbackOverlayWindow(flashOnlyState, () => false, () => true, () => false, reducedMotionProvider: () => false))
+        using (var reduced = new CaptureFeedbackOverlayWindow(flashOnlyState, () => false, () => true, () => false, reducedMotionProvider: () => true))
         {
             Assert.False(hidden.DrawConditions());
             Assert.True(shown.DrawConditions());
+            Assert.False(reduced.DrawConditions());
         }
 
         var toastOnlyState = new CaptureProgressState();
         toastOnlyState.ShowToast(CaptureToastKind.Success, "Captured", "shot.png", TimeSpan.FromSeconds(5), now);
-        using (var hidden = new CaptureFeedbackOverlayWindow(toastOnlyState, () => true, () => true, () => false))
-        using (var shown = new CaptureFeedbackOverlayWindow(toastOnlyState, () => false, () => false, () => true))
+        using (var hidden = new CaptureFeedbackOverlayWindow(toastOnlyState, () => true, () => true, () => false, reducedMotionProvider: () => false))
+        using (var shown = new CaptureFeedbackOverlayWindow(toastOnlyState, () => false, () => false, () => true, reducedMotionProvider: () => false))
         {
             Assert.False(hidden.DrawConditions());
             Assert.True(shown.DrawConditions());
@@ -84,7 +87,7 @@ public sealed class CaptureFeedbackOverlayTests
     }
 
     [Fact]
-    public void ComputeShutterFlashAlphaFollowsEaseOutCurveAndBounds()
+    public void ComputeShutterFlashAlphaFollowsEaseOutCurveAndRespectsReducedMotion()
     {
         var flashUtc = new DateTimeOffset(2026, 5, 24, 12, 0, 0, TimeSpan.Zero);
 
@@ -94,10 +97,11 @@ public sealed class CaptureFeedbackOverlayTests
         Assert.Equal(0.065f, CaptureFeedbackOverlayWindow.ComputeShutterFlashAlpha(flashUtc, flashUtc.AddMilliseconds(110)), precision: 5);
         Assert.Equal(0f, CaptureFeedbackOverlayWindow.ComputeShutterFlashAlpha(flashUtc, flashUtc.AddMilliseconds(220)));
         Assert.Equal(0f, CaptureFeedbackOverlayWindow.ComputeShutterFlashAlpha(flashUtc, flashUtc.AddMilliseconds(500)));
+        Assert.Equal(0f, CaptureFeedbackOverlayWindow.ComputeShutterFlashAlpha(flashUtc, flashUtc, reducedMotion: true));
     }
 
     [Fact]
-    public void ComputeToastAlphaHandlesFadeInMiddleFadeOutAndShortDurations()
+    public void ComputeToastAlphaHandlesFadeInMiddleFadeOutShortDurationsAndReducedMotion()
     {
         var start = new DateTimeOffset(2026, 5, 24, 12, 0, 0, TimeSpan.Zero);
         var toast = new CaptureToastNotification(
@@ -115,6 +119,11 @@ public sealed class CaptureFeedbackOverlayTests
         Assert.Equal(1f, CaptureFeedbackOverlayWindow.ComputeToastAlpha(toast, start.AddMilliseconds(1600)), precision: 4);
         Assert.Equal(0.5f, CaptureFeedbackOverlayWindow.ComputeToastAlpha(toast, start.AddMilliseconds(1800)), precision: 4);
         Assert.Equal(0f, CaptureFeedbackOverlayWindow.ComputeToastAlpha(toast, start.AddMilliseconds(2000)));
+
+        // Reduced motion skips fade ramps while remaining active across the full duration.
+        Assert.Equal(1f, CaptureFeedbackOverlayWindow.ComputeToastAlpha(toast, start, reducedMotion: true));
+        Assert.Equal(1f, CaptureFeedbackOverlayWindow.ComputeToastAlpha(toast, start.AddMilliseconds(1999), reducedMotion: true));
+        Assert.Equal(0f, CaptureFeedbackOverlayWindow.ComputeToastAlpha(toast, start.AddMilliseconds(2000), reducedMotion: true));
 
         var shortToast = new CaptureToastNotification(
             CaptureToastKind.Warning,
@@ -163,39 +172,39 @@ public sealed class CaptureFeedbackOverlayTests
                 DetailText: null);
 
         Assert.Equal(
-            "Bazooka Lens \u00B7 Resizing to 3840x2160... (1.5s)",
+            "Resizing to 3840\u00D72160... (1.5s)",
             CaptureFeedbackOverlayWindow.FormatProgressHeadline(MakeSnapshot(CaptureProgressStage.ResizingTarget), now));
         Assert.Equal(
-            "Bazooka Lens \u00B7 Loading ReShade... (1.5s)",
+            "Loading ReShade... (1.5s)",
             CaptureFeedbackOverlayWindow.FormatProgressHeadline(MakeSnapshot(CaptureProgressStage.WaitingForReShadeReload), now));
         Assert.Equal(
-            "Bazooka Lens \u00B7 Waiting for CinematicDOF focus (1.5s)",
+            "Waiting for CinematicDOF focus (1.5s)",
             CaptureFeedbackOverlayWindow.FormatProgressHeadline(MakeSnapshot(CaptureProgressStage.WaitingForDofFocus, "CinematicDOF"), now));
         Assert.Equal(
-            "Bazooka Lens \u00B7 Waiting for DOF focus (1.5s)",
+            "Waiting for DOF focus (1.5s)",
             CaptureFeedbackOverlayWindow.FormatProgressHeadline(MakeSnapshot(CaptureProgressStage.WaitingForDofFocus, null), now));
         Assert.Equal(
-            "Bazooka Lens \u00B7 Settling ReShade (fallback) (1.5s)",
+            "Settling ReShade (1.5s)",
             CaptureFeedbackOverlayWindow.FormatProgressHeadline(MakeSnapshot(CaptureProgressStage.WaitingForFallbackFrames), now));
         Assert.Equal(
-            "Bazooka Lens \u00B7 Additional delay (1.5s)",
+            "Additional delay (1.5s)",
             CaptureFeedbackOverlayWindow.FormatProgressHeadline(MakeSnapshot(CaptureProgressStage.WaitingForExtraFrames), now));
         Assert.Equal(
-            "Bazooka Lens \u00B7 Capturing clean frame...",
+            "Capturing clean frame...",
             CaptureFeedbackOverlayWindow.FormatProgressHeadline(MakeSnapshot(CaptureProgressStage.CapturingCleanFrame), now));
         Assert.Equal(
-            "Bazooka Lens \u00B7 Restoring 1920x1080... (1.5s)",
+            "Restoring 1920\u00D71080... (1.5s)",
             CaptureFeedbackOverlayWindow.FormatProgressHeadline(MakeSnapshot(CaptureProgressStage.RestoringResolution), now));
         Assert.Equal(
-            "Bazooka Lens \u00B7 Restoring ReShade... (1.5s)",
+            "Restoring ReShade... (1.5s)",
             CaptureFeedbackOverlayWindow.FormatProgressHeadline(MakeSnapshot(CaptureProgressStage.WaitingForReShadeRecovery), now));
         Assert.Equal(
-            "Bazooka Lens \u00B7 Saving image... (1.5s)",
+            "Saving image... (1.5s)",
             CaptureFeedbackOverlayWindow.FormatProgressHeadline(MakeSnapshot(CaptureProgressStage.SavingImage), now));
     }
 
     [Fact]
-    public void FormatProgressSubtextFormatsReShadeFramesDofAndFallbackDetail()
+    public void FormatProgressSubtextOmitsFourDecimalFocusValueAndKeepsEtaAndLockProgress()
     {
         var now = DateTimeOffset.UtcNow;
 
@@ -210,18 +219,18 @@ public sealed class CaptureFeedbackOverlayTests
             true, false, CaptureProgressStage.WaitingForDofFocus, now, now,
             3840, 2160, 1920, 1080,
             null, "CinematicDOF", 12, 60, 2, 3, 0.4231f, 30.0, null, null);
-        Assert.Equal(
-            "12 / 60 frames \u00B7 ~1.6s left \u00B7 focus 0.4231 (locking 2/3)",
-            CaptureFeedbackOverlayWindow.FormatProgressSubtext(dofLockingSnapshot));
+        var lockingText = CaptureFeedbackOverlayWindow.FormatProgressSubtext(dofLockingSnapshot);
+        Assert.Equal("12 / 60 frames \u00B7 ~1.6s left \u00B7 locking 2/3", lockingText);
+        Assert.DoesNotContain("0.4231", lockingText, StringComparison.Ordinal);
 
         var dofConvergingSnapshot = dofLockingSnapshot with { StableSamples = 0, MeasuredFps = 0 };
         Assert.Equal(
-            "12 / 60 frames \u00B7 focus 0.4231 (converging)",
+            "12 / 60 frames \u00B7 converging",
             CaptureFeedbackOverlayWindow.FormatProgressSubtext(dofConvergingSnapshot));
 
         var clampedLockingSnapshot = dofLockingSnapshot with { StableSamples = 31, RequiredStableSamples = 24 };
         Assert.Equal(
-            "12 / 60 frames \u00B7 ~1.6s left \u00B7 focus 0.4231 (locking 24/24)",
+            "12 / 60 frames \u00B7 ~1.6s left \u00B7 locking 24/24",
             CaptureFeedbackOverlayWindow.FormatProgressSubtext(clampedLockingSnapshot));
 
         var fallbackFramesSnapshot = new CaptureProgressSnapshot(
@@ -290,19 +299,30 @@ public sealed class CaptureFeedbackOverlayTests
     }
 
     [Fact]
-    public void DrawConditionsShowsInfoToastWhenCompletionToastIsEnabled()
+    public void DrawConditionsShowsInfoToastWithOptionalHistoryEntryId()
     {
         var now = DateTimeOffset.UtcNow;
         var state = new CaptureProgressState();
-        state.ShowToast(CaptureToastKind.Info, "Capture canceled", "Display and UI restored.", TimeSpan.FromSeconds(4), now);
+        var historyId = Guid.NewGuid();
+        state.ShowToast(
+            CaptureToastKind.Info,
+            "Capture canceled",
+            "Display and UI restored.",
+            TimeSpan.FromSeconds(4),
+            now,
+            historyEntryId: historyId);
 
         using var window = new CaptureFeedbackOverlayWindow(
             state,
             () => false,
             () => false,
             () => true,
-            cancelShortcutLabelProvider: () => "Ctrl+F10");
+            cancelShortcutLabelProvider: () => "Ctrl+F10",
+            toastPositionProvider: () => ToastPosition.BottomRight,
+            showToastThumbnailProvider: () => true,
+            reducedMotionProvider: () => false);
 
         Assert.True(window.DrawConditions());
+        Assert.Equal(historyId, state.ActiveToast!.HistoryEntryId);
     }
 }

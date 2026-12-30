@@ -1,59 +1,69 @@
 using BazookaLens.Capture;
 using BazookaLens.UI;
+using BazookaLens.UI.State;
 using BazookaLens.Windows;
+using BazookaLens.Windows.Sections;
 
 namespace BazookaLens.Tests;
 
 public sealed class RegionUiTests
 {
     [Fact]
-    public void RegionControlsUseCheckboxInsteadOfModeButtons()
+    public void FrameControlsUseSegmentedFullRegionButtonsAndKeepOverlayAndPreviewClickable()
     {
-        var source = ReadMainWindowSource();
-
-        Assert.Contains("ImGui.Checkbox(\"Use Region", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("ImGui.Button(\"Full Frame", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("ImGui.Button(\"Use Region", source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void RegionControlsDimInactiveEditableAreaAndKeepOverlayAndPreviewClickable()
-    {
-        var source = ReadMainWindowSource();
-        var editOverlayIndex = source.IndexOf("Edit Overlay", StringComparison.Ordinal);
+        var source = ReadRegionSectionSource();
+        var fullIndex = source.IndexOf("Full##FrameModeFull", StringComparison.Ordinal);
+        var regionIndex = source.IndexOf("Region##FrameModeRegion", StringComparison.Ordinal);
+        var editOverlayIndex = source.IndexOf("Edit Overlay##EditOverlay", StringComparison.Ordinal);
         var previewToggleIndex = source.IndexOf("Preview##FramingPreview", StringComparison.Ordinal);
-        var beginDisabledIndex = source.IndexOf("ImGui.BeginDisabled(!this.configuration.RegionEnabled)", StringComparison.Ordinal);
+        var beginDisabledIndex = source.IndexOf("ImGui.BeginDisabled(!configuration.RegionEnabled)", StringComparison.Ordinal);
 
-        Assert.True(editOverlayIndex >= 0);
+        Assert.True(fullIndex >= 0);
+        Assert.True(regionIndex > fullIndex);
+        Assert.True(editOverlayIndex > regionIndex);
         Assert.True(previewToggleIndex > editOverlayIndex);
         Assert.True(beginDisabledIndex > previewToggleIndex);
-        Assert.Contains("RegionActiveTextColor", source, StringComparison.Ordinal);
-        Assert.Contains("RegionInactiveTextColor", source, StringComparison.Ordinal);
-        Assert.Contains("this.framingPreviewOverlayWindow.IsOpen = !this.framingPreviewOverlayWindow.IsOpen;", source, StringComparison.Ordinal);
+        Assert.Contains("framingPreviewOverlayWindow.IsOpen = !framingPreviewOverlayWindow.IsOpen;", source, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void RegionControlsProvideAspectPresetsQuickActionsAndDeferredNumericCommit()
+    public void RegionControlsProvideCompactAspectDropdownFlipLockCollapsibleExactPositionAndAll8GuideModes()
     {
-        var source = ReadMainWindowSource();
+        var source = ReadRegionSectionSource();
 
-        Assert.Contains("RegionAspectPreset.Presets", source, StringComparison.Ordinal);
-        Assert.Contains("RegionAspectPreset.ApplyOrFlip", source, StringComparison.Ordinal);
+        Assert.Contains("DrawAspectCombo(", source, StringComparison.Ordinal);
+        Assert.Contains("FlipRegionAspect", source, StringComparison.Ordinal);
+        Assert.Contains("LockRegionAspect", source, StringComparison.Ordinal);
         Assert.Contains("Center##Region", source, StringComparison.Ordinal);
         Assert.Contains("Reset 75%##Region", source, StringComparison.Ordinal);
-        Assert.Contains("Overlay Guides", source, StringComparison.Ordinal);
-        Assert.Contains("ImGui.InputInt(\"X##RegionX\", ref this.regionDraftX, 0, 0, \"%d\", ImGuiInputTextFlags.EnterReturnsTrue)", source, StringComparison.Ordinal);
-        Assert.Contains("this.CommitRegionDraft(viewportWidth, viewportHeight);", source, StringComparison.Ordinal);
+        Assert.Contains("Exact position (X / Y / W / H)###ExactPosition", source, StringComparison.Ordinal);
+        Assert.Contains("ImGui.InputInt(\"X##RegionX\", ref x, 0, 0, \"%d\", ImGuiInputTextFlags.EnterReturnsTrue)", source, StringComparison.Ordinal);
+        Assert.Contains("draftState.CommitRegionDraft(configuration, viewportWidth, viewportHeight);", source, StringComparison.Ordinal);
+        Assert.Contains("GoldenSpiralFlip", source, StringComparison.Ordinal);
+
+        Assert.Equal(8, RegionAndGuidesSectionRenderer.GuideModeLabels.Length);
+        Assert.Equal(
+            [
+                "None",
+                "Rule of Thirds",
+                "Center Cross",
+                "Grid",
+                "Golden Ratio",
+                "Diagonals",
+                "Golden Spiral",
+                "Circle Safe Area",
+            ],
+            RegionAndGuidesSectionRenderer.GuideModeLabels);
     }
 
     [Fact]
     public void EditOverlayUsesSharedActivationPolicyToPreserveSavedRegion()
     {
-        var source = ReadMainWindowSource();
-        var methodIndex = source.IndexOf("private void EnableRegionForEditingFromViewport()", StringComparison.Ordinal);
+        var source = ReadRegionSectionSource();
+        var methodIndex = source.IndexOf("private static void EnableRegionForEditing(", StringComparison.Ordinal);
 
         Assert.True(methodIndex >= 0);
-        var methodSnippet = source.Substring(methodIndex, Math.Min(350, source.Length - methodIndex));
+        var methodSnippet = source.Substring(methodIndex, Math.Min(450, source.Length - methodIndex));
         Assert.Contains("ResolveRegionForActivation(", methodSnippet, StringComparison.Ordinal);
         Assert.DoesNotContain("RegionSelectionDefaults.CreateCenteredRegion(", methodSnippet, StringComparison.Ordinal);
     }
@@ -70,6 +80,7 @@ public sealed class RegionUiTests
             viewportHeight: 1080);
 
         Assert.Equal(savedRegion, resolved);
+        Assert.Equal(savedRegion, CaptureDraftState.ResolveRegionForActivation(savedRegion, false, 1920, 1080));
     }
 
     [Fact]
@@ -120,7 +131,7 @@ public sealed class RegionUiTests
         Assert.Equal(fullFrame, resolved);
     }
 
-    private static string ReadMainWindowSource()
+    private static string ReadRegionSectionSource()
     {
         var path = Path.GetFullPath(Path.Combine(
             AppContext.BaseDirectory,
@@ -130,7 +141,8 @@ public sealed class RegionUiTests
             "..",
             "BazookaLens",
             "Windows",
-            "BazookaLensWindow.cs"));
+            "Sections",
+            "RegionAndGuidesSectionRenderer.cs"));
         return File.ReadAllText(path);
     }
 }

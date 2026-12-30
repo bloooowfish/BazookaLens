@@ -32,6 +32,20 @@ public sealed class ConfigurationTests
         Assert.True(config.EnableShutterFlash);
         Assert.True(config.EnableShutterSound);
         Assert.True(config.ShowCompletionToast);
+        Assert.False(config.KeepGameUi);
+        Assert.False(config.AspectLock);
+        Assert.True(config.RegionSnapEnabled);
+        Assert.Equal(0, config.GoldenSpiralOrientation);
+        Assert.Equal(0.75f, config.GuideOpacity, precision: 4);
+        Assert.Equal(0xFFFFFFFFu, config.GuideColorRgba);
+        Assert.Equal(0.58f, config.OverlayVeilOpacity, precision: 4);
+        Assert.Equal(0.30f, config.PreviewVeilOpacity, precision: 4);
+        Assert.Equal(ToastPosition.TopCenter, config.ToastPosition);
+        Assert.True(config.ShowToastThumbnail);
+        Assert.False(config.MiniBarAutoOpenInGpose);
+        Assert.True(config.MiniBarAutoCloseOnLeaveGpose);
+        Assert.Equal(MiniBarDockEdge.Top, config.MiniBarDockEdge);
+        Assert.Equal(0f, config.MiniBarOffsetX, precision: 4);
     }
 
     [Fact]
@@ -89,6 +103,20 @@ public sealed class ConfigurationTests
             EnableShutterFlash = false,
             EnableShutterSound = false,
             ShowCompletionToast = false,
+            KeepGameUi = true,
+            AspectLock = true,
+            RegionSnapEnabled = false,
+            GoldenSpiralOrientation = 3,
+            GuideOpacity = 0.50f,
+            GuideColorRgba = 0x112233FFu,
+            OverlayVeilOpacity = 0.72f,
+            PreviewVeilOpacity = 0.45f,
+            ToastPosition = ToastPosition.BottomRight,
+            ShowToastThumbnail = false,
+            MiniBarAutoOpenInGpose = true,
+            MiniBarAutoCloseOnLeaveGpose = false,
+            MiniBarDockEdge = MiniBarDockEdge.Bottom,
+            MiniBarOffsetX = -128.5f,
         };
 
         var json = JsonSerializer.Serialize(config);
@@ -113,6 +141,20 @@ public sealed class ConfigurationTests
         Assert.Equal(config.EnableShutterFlash, roundTrip.EnableShutterFlash);
         Assert.Equal(config.EnableShutterSound, roundTrip.EnableShutterSound);
         Assert.Equal(config.ShowCompletionToast, roundTrip.ShowCompletionToast);
+        Assert.Equal(config.KeepGameUi, roundTrip.KeepGameUi);
+        Assert.Equal(config.AspectLock, roundTrip.AspectLock);
+        Assert.Equal(config.RegionSnapEnabled, roundTrip.RegionSnapEnabled);
+        Assert.Equal(config.GoldenSpiralOrientation, roundTrip.GoldenSpiralOrientation);
+        Assert.Equal(config.GuideOpacity, roundTrip.GuideOpacity, precision: 4);
+        Assert.Equal(config.GuideColorRgba, roundTrip.GuideColorRgba);
+        Assert.Equal(config.OverlayVeilOpacity, roundTrip.OverlayVeilOpacity, precision: 4);
+        Assert.Equal(config.PreviewVeilOpacity, roundTrip.PreviewVeilOpacity, precision: 4);
+        Assert.Equal(config.ToastPosition, roundTrip.ToastPosition);
+        Assert.Equal(config.ShowToastThumbnail, roundTrip.ShowToastThumbnail);
+        Assert.Equal(config.MiniBarAutoOpenInGpose, roundTrip.MiniBarAutoOpenInGpose);
+        Assert.Equal(config.MiniBarAutoCloseOnLeaveGpose, roundTrip.MiniBarAutoCloseOnLeaveGpose);
+        Assert.Equal(config.MiniBarDockEdge, roundTrip.MiniBarDockEdge);
+        Assert.Equal(config.MiniBarOffsetX, roundTrip.MiniBarOffsetX, precision: 4);
     }
 
     [Theory]
@@ -158,5 +200,43 @@ public sealed class ConfigurationTests
         var config = new Configuration { WaitPolicy = (ReShadeWaitPolicy)99 };
         config.Sanitize();
         Assert.Equal(ReShadeWaitPolicy.Auto, config.WaitPolicy);
+    }
+
+    [Fact]
+    public void SanitizeClampsPhase3OverlayToastAndMiniBarSettings()
+    {
+        var config = new Configuration
+        {
+            GoldenSpiralOrientation = 9,
+            GuideOpacity = 0.01f,
+            OverlayVeilOpacity = 1.5f,
+            PreviewVeilOpacity = -0.2f,
+            ToastPosition = (ToastPosition)99,
+            MiniBarDockEdge = (MiniBarDockEdge)99,
+            MiniBarOffsetX = float.NaN,
+            GuideMode = (GuideMode)99,
+        };
+
+        config.Sanitize();
+
+        Assert.Equal(3, config.GoldenSpiralOrientation);
+        Assert.Equal(0.15f, config.GuideOpacity, precision: 4);
+        Assert.Equal(0.85f, config.OverlayVeilOpacity, precision: 4);
+        Assert.Equal(0.0f, config.PreviewVeilOpacity, precision: 4);
+        Assert.Equal(ToastPosition.TopCenter, config.ToastPosition);
+        Assert.Equal(MiniBarDockEdge.Top, config.MiniBarDockEdge);
+        Assert.Equal(0f, config.MiniBarOffsetX, precision: 4);
+        Assert.Equal(GuideMode.RuleOfThirds, config.GuideMode);
+
+        config.GoldenSpiralOrientation = -4;
+        config.GuideOpacity = float.NaN;
+        config.OverlayVeilOpacity = float.PositiveInfinity;
+        config.PreviewVeilOpacity = float.NegativeInfinity;
+        config.Sanitize();
+
+        Assert.Equal(0, config.GoldenSpiralOrientation);
+        Assert.Equal(0.75f, config.GuideOpacity, precision: 4);
+        Assert.Equal(0.58f, config.OverlayVeilOpacity, precision: 4);
+        Assert.Equal(0.30f, config.PreviewVeilOpacity, precision: 4);
     }
 }

@@ -177,5 +177,19 @@ public sealed class CaptureProgressStateTests
         Assert.Equal(CaptureToastKind.Info, state.ActiveToast!.Kind);
         Assert.Equal("Capture canceled", state.ActiveToast.Title);
         Assert.Equal("Display and UI restored.", state.ActiveToast.Detail);
+        Assert.Null(state.ActiveToast.HistoryEntryId);
+    }
+
+    [Fact]
+    public void ShowToastPreservesOptionalHistoryEntryId()
+    {
+        var state = new CaptureProgressState();
+        var now = new DateTimeOffset(2026, 12, 30, 12, 0, 0, TimeSpan.Zero);
+        var entryId = Guid.NewGuid();
+
+        state.ShowToast(CaptureToastKind.Success, "Saved 5120x2880", "shot.png", nowUtc: now, historyEntryId: entryId);
+
+        Assert.NotNull(state.ActiveToast);
+        Assert.Equal(entryId, state.ActiveToast!.HistoryEntryId);
     }
 }

@@ -1,8 +1,8 @@
 using System;
-using System.Collections.Generic;
-using System.Globalization;
 using System.Numerics;
 using BazookaLens.Capture;
+using BazookaLens.UI;
+using BazookaLens.UI.Theme;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Windowing;
 
@@ -18,40 +18,36 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
     private const double ToastFadeOutMs = 400d;
 
     private const float TopHudMarginY = 18f;
-    private const float PillRounding = 8f;
     private const float ProgressBarHeight = 5f;
     private const float ProgressBarRounding = 2.5f;
     private const float MinPillContentWidth = 260f;
     private const float MaxPillWidth = 560f;
-    private const float ToastAccentWidth = 4f;
-    private const float ToastAccentGap = 10f;
+    private const string StepSeparator = " \u203A ";
 
     private static readonly Vector2 PillPadding = new(14f, 10f);
-    private static readonly Vector4 PillFillColor = new(12f / 255f, 14f / 255f, 18f / 255f, 0.88f);
-    private static readonly Vector4 ProgressBorderColor = new(0.18f, 0.80f, 1.0f, 0.72f);
-    private static readonly Vector4 ProgressTrackColor = new(1f, 1f, 1f, 0.14f);
-    private static readonly Vector4 ProgressFillColor = new(0.18f, 0.80f, 1.0f, 0.92f);
-    private static readonly Vector4 PrimaryTextColor = new(0.96f, 0.98f, 1.0f, 1f);
-    private static readonly Vector4 SubtextColor = new(0.76f, 0.82f, 0.90f, 0.95f);
-
-    private static readonly Vector4 ToastSuccessColor = new(0.28f, 0.86f, 0.54f, 1f);
-    private static readonly Vector4 ToastWarningColor = new(0.98f, 0.72f, 0.24f, 1f);
-    private static readonly Vector4 ToastErrorColor = new(0.96f, 0.34f, 0.34f, 1f);
-    private static readonly Vector4 ToastInfoColor = new(0.42f, 0.78f, 0.96f, 1f);
-    private static readonly Vector4 CancelHintColor = new(0.62f, 0.70f, 0.80f, 0.90f);
 
     private readonly CaptureProgressState progressState;
     private readonly Func<bool> showProgressHud;
     private readonly Func<bool> showShutterFlash;
     private readonly Func<bool> showCompletionToast;
     private readonly Func<string?>? cancelShortcutLabelProvider;
+    private readonly Func<ToastPosition> toastPositionProvider;
+    private readonly Func<bool> showToastThumbnailProvider;
+    private readonly Func<Guid, ImTextureID?>? toastThumbnailProvider;
+    private readonly Func<bool>? isReShadeActiveProvider;
+    private readonly Func<bool> reducedMotionProvider;
 
     public CaptureFeedbackOverlayWindow(
         CaptureProgressState progressState,
         Func<bool> showProgressHud,
         Func<bool> showShutterFlash,
         Func<bool> showCompletionToast,
-        Func<string?>? cancelShortcutLabelProvider = null)
+        Func<string?>? cancelShortcutLabelProvider = null,
+        Func<ToastPosition>? toastPositionProvider = null,
+        Func<bool>? showToastThumbnailProvider = null,
+        Func<Guid, ImTextureID?>? toastThumbnailProvider = null,
+        Func<bool>? isReShadeActiveProvider = null,
+        Func<bool>? reducedMotionProvider = null)
         : base(
             "Bazooka Lens Capture Feedback###BazookaLensCaptureFeedback",
             ImGuiWindowFlags.NoDecoration |
@@ -72,6 +68,11 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
         this.showShutterFlash = showShutterFlash ?? throw new ArgumentNullException(nameof(showShutterFlash));
         this.showCompletionToast = showCompletionToast ?? throw new ArgumentNullException(nameof(showCompletionToast));
         this.cancelShortcutLabelProvider = cancelShortcutLabelProvider;
+        this.toastPositionProvider = toastPositionProvider ?? (static () => ToastPosition.TopCenter);
+        this.showToastThumbnailProvider = showToastThumbnailProvider ?? (static () => false);
+        this.toastThumbnailProvider = toastThumbnailProvider;
+        this.isReShadeActiveProvider = isReShadeActiveProvider;
+        this.reducedMotionProvider = reducedMotionProvider ?? ReadShouldUseReducedMotion;
 
         this.ShowCloseButton = false;
         this.RespectCloseHotkey = false;
@@ -92,13 +93,14 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
             return false;
 
         var now = DateTimeOffset.UtcNow;
+        var reducedMotion = this.reducedMotionProvider();
         if (this.showProgressHud() && this.progressState.IsActive)
             return true;
 
-        if (this.showShutterFlash() && ComputeShutterFlashAlpha(this.progressState.LastShutterFlashUtc, now) > 0f)
+        if (this.showShutterFlash() && ComputeShutterFlashAlpha(this.progressState.LastShutterFlashUtc, now, reducedMotion) > 0f)
             return true;
 
-        if (this.showCompletionToast() && IsToastActive(this.progressState.ActiveToast, now))
+        if (this.showCompletionToast() && IsToastActive(this.progressState.ActiveToast, now, reducedMotion))
             return true;
 
         return false;
@@ -125,49 +127,71 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
 
         var now = DateTimeOffset.UtcNow;
         var drawList = ImGui.GetForegroundDrawList(viewport);
-        var hudScale = ComputeHudScale(viewportSize, snapshot);
+        var reducedMotion = this.reducedMotionProvider();
+        var globalScale = BazookaLensTheme.UiScale;
+        var viewportScale = CaptureFeedbackScalePolicy.ComputeViewportScale(viewportSize, snapshot);
+        var fontWindowScale = CaptureFeedbackScalePolicy.ComputeFontWindowScale(viewportScale);
+        var geometryScale = CaptureFeedbackScalePolicy.ComputeGeometryScale(viewportScale, globalScale);
 
         if (this.showShutterFlash())
         {
-            var flashAlpha = ComputeShutterFlashAlpha(this.progressState.LastShutterFlashUtc, now);
+            var flashAlpha = ComputeShutterFlashAlpha(this.progressState.LastShutterFlashUtc, now, reducedMotion);
             if (flashAlpha > 0f)
-                DrawShutterFlash(drawList, viewportPos, viewportSize, flashAlpha, hudScale);
+                DrawShutterFlash(drawList, viewportPos, viewportSize, flashAlpha, geometryScale);
         }
 
         if (this.showProgressHud() && snapshot.IsActive)
         {
-            var cancelHint = FormatCancelHint(snapshot.Stage, this.cancelShortcutLabelProvider?.Invoke());
-            DrawProgressHud(drawList, viewportPos, viewportSize, snapshot, now, hudScale, cancelHint);
+            var viewModel = CaptureProgressStepper.Build(
+                snapshot,
+                now,
+                this.cancelShortcutLabelProvider?.Invoke(),
+                this.isReShadeActiveProvider?.Invoke());
+            DrawProgressHud(
+                drawList,
+                viewportPos,
+                viewportSize,
+                viewModel,
+                fontWindowScale,
+                geometryScale,
+                reducedMotion);
             return;
         }
 
         if (!snapshot.IsActive && this.showCompletionToast() && this.progressState.ActiveToast is { } toast)
         {
-            var toastAlpha = ComputeToastAlpha(toast, now);
+            var toastAlpha = ComputeToastAlpha(toast, now, reducedMotion);
             if (toastAlpha > 0f)
-                DrawCompletionToast(drawList, viewportPos, viewportSize, toast, toastAlpha);
+            {
+                ImTextureID? thumbnailHandle = null;
+                if (this.showToastThumbnailProvider() &&
+                    toast.HistoryEntryId is { } entryId &&
+                    this.toastThumbnailProvider is not null)
+                {
+                    thumbnailHandle = this.toastThumbnailProvider(entryId);
+                }
+
+                this.DrawCompletionToast(
+                    drawList,
+                    viewportPos,
+                    viewportSize,
+                    toast,
+                    toastAlpha,
+                    this.toastPositionProvider(),
+                    globalScale,
+                    thumbnailHandle);
+            }
         }
     }
 
     internal static float ComputeHudScale(Vector2 viewportSize, CaptureProgressSnapshot snapshot)
     {
-        if (!snapshot.IsActive ||
-            snapshot.OriginalWidth <= 0 ||
-            snapshot.OriginalHeight <= 0 ||
-            viewportSize.X <= 0f ||
-            viewportSize.Y <= 0f)
-        {
-            return 1f;
-        }
-
-        var scaleX = viewportSize.X / snapshot.OriginalWidth;
-        var scaleY = viewportSize.Y / snapshot.OriginalHeight;
-        return Math.Clamp(MathF.Min(scaleX, scaleY), 1f, 4f);
+        return CaptureFeedbackScalePolicy.ComputeViewportScale(viewportSize, snapshot);
     }
 
-    internal static float ComputeShutterFlashAlpha(DateTimeOffset? flashUtc, DateTimeOffset nowUtc)
+    internal static float ComputeShutterFlashAlpha(DateTimeOffset? flashUtc, DateTimeOffset nowUtc, bool reducedMotion = false)
     {
-        if (flashUtc is null)
+        if (reducedMotion || flashUtc is null)
             return 0f;
 
         var elapsedMs = (nowUtc - flashUtc.Value).TotalMilliseconds;
@@ -179,7 +203,7 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
         return oneMinusT * oneMinusT * ShutterFlashMaxAlpha;
     }
 
-    internal static float ComputeToastAlpha(CaptureToastNotification? toast, DateTimeOffset nowUtc)
+    internal static float ComputeToastAlpha(CaptureToastNotification? toast, DateTimeOffset nowUtc, bool reducedMotion = false)
     {
         if (toast is null)
             return 0f;
@@ -191,6 +215,9 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
         var elapsedMs = (nowUtc - toast.CreatedUtc).TotalMilliseconds;
         if (elapsedMs < 0d || elapsedMs >= durationMs)
             return 0f;
+
+        if (reducedMotion)
+            return 1f;
 
         var fadeInMs = durationMs >= ToastFadeInMs + ToastFadeOutMs
             ? ToastFadeInMs
@@ -211,132 +238,44 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
 
     internal static string FormatProgressHeadline(CaptureProgressSnapshot snapshot, DateTimeOffset nowUtc)
     {
-        var stageStart = snapshot.StageStartedUtc != default ? snapshot.StageStartedUtc : snapshot.StartedUtc;
-        var elapsedSeconds = stageStart == default ? 0d : Math.Max(0d, (nowUtc - stageStart).TotalSeconds);
-        var elapsed = elapsedSeconds.ToString("0.0", CultureInfo.InvariantCulture);
-
-        return snapshot.Stage switch
-        {
-            CaptureProgressStage.ResizingTarget =>
-                $"Bazooka Lens \u00B7 Resizing to {snapshot.TargetWidth}x{snapshot.TargetHeight}... ({elapsed}s)",
-            CaptureProgressStage.WaitingForReShadeReload =>
-                $"Bazooka Lens \u00B7 Loading ReShade... ({elapsed}s)",
-            CaptureProgressStage.WaitingForDofFocus =>
-                $"Bazooka Lens \u00B7 Waiting for {(string.IsNullOrWhiteSpace(snapshot.ActiveDofName) ? "DOF" : snapshot.ActiveDofName)} focus ({elapsed}s)",
-            CaptureProgressStage.WaitingForFallbackFrames =>
-                $"Bazooka Lens \u00B7 Settling ReShade (fallback) ({elapsed}s)",
-            CaptureProgressStage.WaitingForExtraFrames =>
-                $"Bazooka Lens \u00B7 Additional delay ({elapsed}s)",
-            CaptureProgressStage.CapturingCleanFrame =>
-                "Bazooka Lens \u00B7 Capturing clean frame...",
-            CaptureProgressStage.RestoringResolution =>
-                $"Bazooka Lens \u00B7 Restoring {snapshot.OriginalWidth}x{snapshot.OriginalHeight}... ({elapsed}s)",
-            CaptureProgressStage.WaitingForReShadeRecovery =>
-                $"Bazooka Lens \u00B7 Restoring ReShade... ({elapsed}s)",
-            CaptureProgressStage.SavingImage =>
-                $"Bazooka Lens \u00B7 Saving image... ({elapsed}s)",
-            _ =>
-                $"Bazooka Lens \u00B7 Capturing... ({elapsed}s)",
-        };
+        return CaptureProgressStepper.FormatHeadline(snapshot, nowUtc);
     }
 
     internal static string? FormatProgressSubtext(CaptureProgressSnapshot snapshot)
     {
-        switch (snapshot.Stage)
-        {
-            case CaptureProgressStage.WaitingForReShadeReload:
-            case CaptureProgressStage.WaitingForReShadeRecovery:
-            {
-                var parts = new List<string>(2);
-                if (!string.IsNullOrWhiteSpace(snapshot.PresetName))
-                    parts.Add(snapshot.PresetName.Trim());
-
-                if (snapshot.PreviousReloadDuration is { } prev && prev > TimeSpan.Zero)
-                {
-                    var prevSeconds = prev.TotalSeconds;
-                    var prevText = prevSeconds >= 1d
-                        ? Math.Round(prevSeconds).ToString("0", CultureInfo.InvariantCulture)
-                        : prevSeconds.ToString("0.0", CultureInfo.InvariantCulture);
-                    parts.Add($"prev ~{prevText}s");
-                }
-
-                return parts.Count > 0 ? string.Join(" \u00B7 ", parts) : NormalizeDetailText(snapshot.DetailText);
-            }
-
-            case CaptureProgressStage.WaitingForDofFocus:
-            case CaptureProgressStage.WaitingForFallbackFrames:
-            case CaptureProgressStage.WaitingForExtraFrames:
-            {
-                var parts = new List<string>(3);
-                if (snapshot.TargetFrames > 0)
-                {
-                    var currentFrames = Math.Max(0, snapshot.CurrentFrames);
-                    parts.Add($"{currentFrames} / {snapshot.TargetFrames} frames");
-
-                    if (snapshot.MeasuredFps > 0.5d && snapshot.TargetFrames > currentFrames)
-                    {
-                        var etaSeconds = (snapshot.TargetFrames - currentFrames) / snapshot.MeasuredFps;
-                        var etaText = etaSeconds >= 10d
-                            ? Math.Round(etaSeconds).ToString("0", CultureInfo.InvariantCulture)
-                            : etaSeconds.ToString("0.0", CultureInfo.InvariantCulture);
-                        parts.Add($"~{etaText}s left");
-                    }
-                }
-
-                if (snapshot.Stage == CaptureProgressStage.WaitingForDofFocus && snapshot.MeasuredFocus is { } focus)
-                {
-                    var stableSamples = snapshot.RequiredStableSamples > 0
-                        ? Math.Min(snapshot.StableSamples, snapshot.RequiredStableSamples)
-                        : snapshot.StableSamples;
-                    var focusStatus = snapshot.RequiredStableSamples > 0 && stableSamples > 0
-                        ? $"(locking {stableSamples}/{snapshot.RequiredStableSamples})"
-                        : "(converging)";
-                    parts.Add($"focus {focus.ToString("0.0000", CultureInfo.InvariantCulture)} {focusStatus}");
-                }
-
-                return parts.Count > 0 ? string.Join(" \u00B7 ", parts) : NormalizeDetailText(snapshot.DetailText);
-            }
-
-            default:
-                return NormalizeDetailText(snapshot.DetailText);
-        }
+        return CaptureProgressStepper.FormatSubtext(snapshot);
     }
 
     internal static string? FormatCancelHint(CaptureProgressStage stage, string? shortcutLabel)
     {
-        if (string.IsNullOrWhiteSpace(shortcutLabel))
-            return null;
-
-        return stage is CaptureProgressStage.Idle
-            or CaptureProgressStage.ResizingTarget
-            or CaptureProgressStage.WaitingForReShadeReload
-            or CaptureProgressStage.WaitingForDofFocus
-            or CaptureProgressStage.WaitingForFallbackFrames
-            or CaptureProgressStage.WaitingForExtraFrames
-            ? $"Press {shortcutLabel.Trim()} again to cancel"
-            : null;
+        return CaptureProgressStepper.FormatCancelHint(stage, shortcutLabel);
     }
 
-    private static bool IsToastActive(CaptureToastNotification? toast, DateTimeOffset nowUtc)
+    private static bool ReadShouldUseReducedMotion()
+    {
+        return PluginServices.PluginInterface?.UiBuilder?.ShouldUseReducedMotion ?? false;
+    }
+
+    private static bool IsToastActive(CaptureToastNotification? toast, DateTimeOffset nowUtc, bool reducedMotion)
     {
         if (toast is null || toast.Duration <= TimeSpan.Zero)
             return false;
 
-        return ComputeToastAlpha(toast, nowUtc) > 0f || nowUtc == toast.CreatedUtc;
+        return ComputeToastAlpha(toast, nowUtc, reducedMotion) > 0f || nowUtc == toast.CreatedUtc;
     }
 
-    private static string? NormalizeDetailText(string? detailText)
-    {
-        return string.IsNullOrWhiteSpace(detailText) ? null : detailText.Trim();
-    }
-
-    private static void DrawShutterFlash(ImDrawListPtr drawList, Vector2 viewportPos, Vector2 viewportSize, float flashAlpha, float hudScale)
+    private static void DrawShutterFlash(
+        ImDrawListPtr drawList,
+        Vector2 viewportPos,
+        Vector2 viewportSize,
+        float flashAlpha,
+        float geometryScale)
     {
         var viewportMax = viewportPos + viewportSize;
         drawList.AddRectFilled(viewportPos, viewportMax, ImGui.GetColorU32(new Vector4(1f, 1f, 1f, flashAlpha)));
 
         var borderAlpha = Math.Min(0.85f, flashAlpha * 2.5f);
-        var borderThickness = ShutterFlashBorderThickness * hudScale;
+        var borderThickness = ShutterFlashBorderThickness * geometryScale;
         var halfThickness = borderThickness * 0.5f;
         var borderMin = viewportPos + new Vector2(halfThickness, halfThickness);
         var borderMax = viewportMax - new Vector2(halfThickness, halfThickness);
@@ -356,87 +295,105 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
         ImDrawListPtr drawList,
         Vector2 viewportPos,
         Vector2 viewportSize,
-        CaptureProgressSnapshot snapshot,
-        DateTimeOffset nowUtc,
-        float hudScale,
-        string? cancelHint = null)
+        CaptureProgressViewModel viewModel,
+        float fontWindowScale,
+        float geometryScale,
+        bool reducedMotion)
     {
-        var headline = FormatProgressHeadline(snapshot, nowUtc);
-        var subtext = FormatProgressSubtext(snapshot);
-        var scaledPadding = PillPadding * hudScale;
-        var scaledRounding = PillRounding * hudScale;
-        var scaledBarHeight = ProgressBarHeight * hudScale;
-        var scaledBarRounding = ProgressBarRounding * hudScale;
-        var scaledTopMargin = TopHudMarginY * hudScale;
-        var borderThickness = MathF.Max(1f, hudScale);
-        var maxPillWidth = Math.Clamp(viewportSize.X - (48f * hudScale), 220f * hudScale, MaxPillWidth * hudScale);
-        var maxContentWidth = Math.Max(140f * hudScale, maxPillWidth - (scaledPadding.X * 2f));
-        var minContentWidth = Math.Min(MinPillContentWidth * hudScale, maxContentWidth);
+        var scaledPadding = PillPadding * geometryScale;
+        var scaledRounding = BazookaLensTheme.HudPillRounding * geometryScale;
+        var scaledBarHeight = ProgressBarHeight * geometryScale;
+        var scaledBarRounding = ProgressBarRounding * geometryScale;
+        var scaledTopMargin = TopHudMarginY * geometryScale;
+        var borderThickness = MathF.Max(1f, geometryScale);
+        var maxPillWidth = Math.Clamp(viewportSize.X - (48f * geometryScale), 220f * geometryScale, MaxPillWidth * geometryScale);
+        var maxContentWidth = MathF.Max(140f * geometryScale, maxPillWidth - (scaledPadding.X * 2f));
+        var minContentWidth = MathF.Min(MinPillContentWidth * geometryScale, maxContentWidth);
 
-        var wrapWidth = maxContentWidth;
-        ImGui.SetWindowFontScale(hudScale);
+        // SetWindowFontScale receives viewportScale ONLY (ImGui already applies GlobalScale to fonts).
+        ImGui.SetWindowFontScale(fontWindowScale);
         try
         {
             var font = ImGui.GetFont();
             var fontSize = ImGui.GetFontSize();
+            var stepperFontSize = fontSize * 0.88f;
+            var hasStepper = viewModel.Steps.Count > 0;
+            var stepperWidth = hasStepper ? MeasureStepperWidth(viewModel.Steps, stepperFontSize, fontSize) : 0f;
+            var stepperHeight = hasStepper ? MathF.Ceiling(stepperFontSize) : 0f;
 
-            var headlineSize = MeasureText(headline, wrapWidth);
-            var subtextSize = subtext is not null ? MeasureText(subtext, wrapWidth) : Vector2.Zero;
-            var cancelHintSize = cancelHint is not null ? MeasureText(cancelHint, wrapWidth) : Vector2.Zero;
-            var desiredWidth = MathF.Ceiling(Math.Max(headlineSize.X, Math.Max(subtextSize.X, cancelHintSize.X))) + (4f * hudScale);
+            var headlineSize = MeasureText(viewModel.Headline, maxContentWidth);
+            var subtextSize = viewModel.Subtext is not null ? MeasureText(viewModel.Subtext, maxContentWidth) : Vector2.Zero;
+            var cancelHintSize = viewModel.CancelHint is not null ? MeasureText(viewModel.CancelHint, maxContentWidth) : Vector2.Zero;
+            var desiredWidth = MathF.Ceiling(MathF.Max(
+                MathF.Max(stepperWidth, headlineSize.X),
+                MathF.Max(subtextSize.X, cancelHintSize.X))) + (4f * geometryScale);
             var contentWidth = Math.Clamp(desiredWidth, minContentWidth, maxContentWidth);
-            if (contentWidth < wrapWidth)
+            if (contentWidth < maxContentWidth)
             {
-                headlineSize = MeasureText(headline, contentWidth);
-                subtextSize = subtext is not null ? MeasureText(subtext, contentWidth) : Vector2.Zero;
-                cancelHintSize = cancelHint is not null ? MeasureText(cancelHint, contentWidth) : Vector2.Zero;
+                headlineSize = MeasureText(viewModel.Headline, contentWidth);
+                subtextSize = viewModel.Subtext is not null ? MeasureText(viewModel.Subtext, contentWidth) : Vector2.Zero;
+                cancelHintSize = viewModel.CancelHint is not null ? MeasureText(viewModel.CancelHint, contentWidth) : Vector2.Zero;
             }
 
             var headlineHeight = MathF.Ceiling(headlineSize.Y);
-            var subtextHeight = subtext is not null ? MathF.Ceiling(subtextSize.Y) : 0f;
-            var cancelHintHeight = cancelHint is not null ? MathF.Ceiling(cancelHintSize.Y) : 0f;
+            var subtextHeight = viewModel.Subtext is not null ? MathF.Ceiling(subtextSize.Y) : 0f;
+            var cancelHintHeight = viewModel.CancelHint is not null ? MathF.Ceiling(cancelHintSize.Y) : 0f;
             var pillWidth = contentWidth + (scaledPadding.X * 2f);
 
-            var gapAfterHeadline = 6f * hudScale;
-            var gapAfterProgressBar = 6f * hudScale;
-            var gapBeforeCancelHint = 4f * hudScale;
-            var bottomSafetyMargin = 2f * hudScale;
-            var pillHeight = (scaledPadding.Y * 2f) + headlineHeight + gapAfterHeadline + scaledBarHeight + bottomSafetyMargin;
-            if (subtext is not null)
+            var gapAfterStepper = 4f * geometryScale;
+            var gapAfterHeadline = 6f * geometryScale;
+            var gapAfterProgressBar = 6f * geometryScale;
+            var gapBeforeCancelHint = 4f * geometryScale;
+            var bottomSafetyMargin = 2f * geometryScale;
+
+            var pillHeight = (scaledPadding.Y * 2f)
+                + (hasStepper ? stepperHeight + gapAfterStepper : 0f)
+                + headlineHeight
+                + gapAfterHeadline
+                + scaledBarHeight
+                + bottomSafetyMargin;
+            if (viewModel.Subtext is not null)
                 pillHeight += gapAfterProgressBar + subtextHeight;
-            if (cancelHint is not null)
-                pillHeight += (subtext is not null ? gapBeforeCancelHint : gapAfterProgressBar) + cancelHintHeight;
+            if (viewModel.CancelHint is not null)
+                pillHeight += (viewModel.Subtext is not null ? gapBeforeCancelHint : gapAfterProgressBar) + cancelHintHeight;
 
             var pillMin = new Vector2(
                 viewportPos.X + ((viewportSize.X - pillWidth) * 0.5f),
                 viewportPos.Y + scaledTopMargin);
             var pillMax = pillMin + new Vector2(pillWidth, pillHeight);
 
-            drawList.AddRectFilled(pillMin, pillMax, ImGui.GetColorU32(PillFillColor), scaledRounding);
-            drawList.AddRect(pillMin, pillMax, ImGui.GetColorU32(ProgressBorderColor), scaledRounding, ImDrawFlags.None, borderThickness);
+            drawList.AddRectFilled(pillMin, pillMax, ImGui.GetColorU32(BazookaLensTheme.PillFill), scaledRounding);
+            drawList.AddRect(pillMin, pillMax, ImGui.GetColorU32(BazookaLensTheme.ProgressBorder), scaledRounding, ImDrawFlags.None, borderThickness);
 
             drawList.PushClipRect(pillMin, pillMax, true);
 
             var cursor = pillMin + scaledPadding;
-            drawList.AddText(font, fontSize, cursor, ImGui.GetColorU32(PrimaryTextColor), headline, contentWidth);
+            if (hasStepper)
+            {
+                DrawStepperRow(drawList, font, stepperFontSize, fontSize, cursor, viewModel.Steps);
+                cursor.Y += stepperHeight + gapAfterStepper;
+            }
+
+            drawList.AddText(font, fontSize, cursor, ImGui.GetColorU32(BazookaLensTheme.PrimaryText), viewModel.Headline, contentWidth);
 
             cursor.Y += headlineHeight + gapAfterHeadline;
             var barMin = cursor;
             var barMax = barMin + new Vector2(contentWidth, scaledBarHeight);
-            DrawProgressBar(drawList, barMin, barMax, snapshot, scaledBarRounding);
+            DrawProgressBar(drawList, barMin, barMax, viewModel.DeterminateProgress, scaledBarRounding, reducedMotion);
 
-            if (subtext is not null)
+            if (viewModel.Subtext is not null)
             {
                 cursor.Y += scaledBarHeight + gapAfterProgressBar;
-                drawList.AddText(font, fontSize, cursor, ImGui.GetColorU32(SubtextColor), subtext, contentWidth);
+                drawList.AddText(font, fontSize, cursor, ImGui.GetColorU32(BazookaLensTheme.MutedText), viewModel.Subtext, contentWidth);
             }
 
-            if (cancelHint is not null)
+            if (viewModel.CancelHint is not null)
             {
-                cursor.Y += subtext is not null
+                cursor.Y += viewModel.Subtext is not null
                     ? subtextHeight + gapBeforeCancelHint
                     : scaledBarHeight + gapAfterProgressBar;
-                drawList.AddText(font, fontSize, cursor, ImGui.GetColorU32(CancelHintColor), cancelHint, contentWidth);
+                var hintColor = BazookaLensTheme.ScaleAlpha(BazookaLensTheme.MutedText, 0.85f);
+                drawList.AddText(font, fontSize, cursor, ImGui.GetColorU32(hintColor), viewModel.CancelHint, contentWidth);
             }
 
             drawList.PopClipRect();
@@ -447,37 +404,99 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
         }
     }
 
-    private static void DrawProgressBar(ImDrawListPtr drawList, Vector2 barMin, Vector2 barMax, CaptureProgressSnapshot snapshot, float barRounding)
+    private static float MeasureStepperWidth(
+        System.Collections.Generic.IReadOnlyList<CaptureProgressStep> steps,
+        float stepperFontSize,
+        float baseFontSize)
     {
-        drawList.AddRectFilled(barMin, barMax, ImGui.GetColorU32(ProgressTrackColor), barRounding);
+        if (steps.Count == 0 || baseFontSize <= 0f)
+            return 0f;
+
+        var scaleRatio = stepperFontSize / baseFontSize;
+        var sepWidth = ImGui.CalcTextSize(StepSeparator).X * scaleRatio;
+        var total = 0f;
+        for (var i = 0; i < steps.Count; i++)
+        {
+            if (i > 0)
+                total += sepWidth;
+            total += ImGui.CalcTextSize(steps[i].Label).X * scaleRatio;
+        }
+
+        return total;
+    }
+
+    private static void DrawStepperRow(
+        ImDrawListPtr drawList,
+        ImFontPtr font,
+        float stepperFontSize,
+        float baseFontSize,
+        Vector2 startPos,
+        System.Collections.Generic.IReadOnlyList<CaptureProgressStep> steps)
+    {
+        var scaleRatio = baseFontSize > 0f ? stepperFontSize / baseFontSize : 1f;
+        var sepWidth = ImGui.CalcTextSize(StepSeparator).X * scaleRatio;
+        var sepColor = ImGui.GetColorU32(BazookaLensTheme.ScaleAlpha(BazookaLensTheme.MutedText, 0.45f));
+        var x = startPos.X;
+
+        for (var i = 0; i < steps.Count; i++)
+        {
+            if (i > 0)
+            {
+                drawList.AddText(font, stepperFontSize, new Vector2(x, startPos.Y), sepColor, StepSeparator);
+                x += sepWidth;
+            }
+
+            var step = steps[i];
+            var stepColorVec = step.Status switch
+            {
+                CaptureStepStatus.Active => BazookaLensTheme.FrameBorder,
+                CaptureStepStatus.Completed => BazookaLensTheme.SuccessText,
+                _ => BazookaLensTheme.ScaleAlpha(BazookaLensTheme.MutedText, 0.50f),
+            };
+            drawList.AddText(font, stepperFontSize, new Vector2(x, startPos.Y), ImGui.GetColorU32(stepColorVec), step.Label);
+            x += ImGui.CalcTextSize(step.Label).X * scaleRatio;
+        }
+    }
+
+    private static void DrawProgressBar(
+        ImDrawListPtr drawList,
+        Vector2 barMin,
+        Vector2 barMax,
+        float? determinateProgress,
+        float barRounding,
+        bool reducedMotion)
+    {
+        drawList.AddRectFilled(barMin, barMax, ImGui.GetColorU32(BazookaLensTheme.ProgressTrack), barRounding);
 
         var barWidth = barMax.X - barMin.X;
         if (barWidth <= 0f)
             return;
 
-        var fillColor = ImGui.GetColorU32(ProgressFillColor);
-        var isDeterminate = snapshot.TargetFrames > 0 && snapshot.Stage is
-            CaptureProgressStage.WaitingForDofFocus or
-            CaptureProgressStage.WaitingForFallbackFrames or
-            CaptureProgressStage.WaitingForExtraFrames;
-
-        if (isDeterminate)
+        var fillColor = ImGui.GetColorU32(BazookaLensTheme.ProgressFill);
+        if (determinateProgress is { } fraction)
         {
-            var fraction = Math.Clamp(snapshot.CurrentFrames / (float)snapshot.TargetFrames, 0f, 1f);
-            if (fraction > 0f)
+            var clamped = Math.Clamp(fraction, 0f, 1f);
+            if (clamped > 0f)
             {
-                var fillMax = new Vector2(barMin.X + (barWidth * fraction), barMax.Y);
+                var fillMax = new Vector2(barMin.X + (barWidth * clamped), barMax.Y);
                 drawList.AddRectFilled(barMin, fillMax, fillColor, barRounding);
             }
 
             return;
         }
 
+        if (reducedMotion)
+        {
+            var subtleFill = ImGui.GetColorU32(BazookaLensTheme.ScaleAlpha(BazookaLensTheme.ProgressFill, 0.55f));
+            drawList.AddRectFilled(barMin, barMax, subtleFill, barRounding);
+            return;
+        }
+
         var phase = (float)((ImGui.GetTime() * 1.15d) % 1.0d);
         var segmentWidth = barWidth * 0.34f;
         var segmentStart = barMin.X + ((barWidth + segmentWidth) * phase) - segmentWidth;
-        var clampedStart = Math.Max(barMin.X, segmentStart);
-        var clampedEnd = Math.Min(barMax.X, segmentStart + segmentWidth);
+        var clampedStart = MathF.Max(barMin.X, segmentStart);
+        var clampedEnd = MathF.Min(barMax.X, segmentStart + segmentWidth);
         if (clampedEnd > clampedStart)
         {
             drawList.AddRectFilled(
@@ -488,33 +507,33 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
         }
     }
 
-    private static void DrawCompletionToast(
+    private void DrawCompletionToast(
         ImDrawListPtr drawList,
         Vector2 viewportPos,
         Vector2 viewportSize,
         CaptureToastNotification toast,
-        float alpha)
+        float alpha,
+        ToastPosition position,
+        float globalScale,
+        ImTextureID? thumbnailHandle)
     {
         var accentBase = toast.Kind switch
         {
-            CaptureToastKind.Success => ToastSuccessColor,
-            CaptureToastKind.Warning => ToastWarningColor,
-            CaptureToastKind.Error => ToastErrorColor,
-            CaptureToastKind.Info => ToastInfoColor,
-            _ => ToastSuccessColor,
+            CaptureToastKind.Success => BazookaLensTheme.SuccessText,
+            CaptureToastKind.Warning => BazookaLensTheme.WarningText,
+            CaptureToastKind.Error => BazookaLensTheme.ErrorText,
+            CaptureToastKind.Info => BazookaLensTheme.InfoText,
+            _ => BazookaLensTheme.SuccessText,
         };
 
-        var fillColor = ScaleAlpha(PillFillColor, alpha);
-        var borderColor = ScaleAlpha(accentBase with { W = 0.78f }, alpha);
-        var accentColor = ScaleAlpha(accentBase, alpha);
-        var titleColor = ScaleAlpha(PrimaryTextColor, alpha);
-        var detailColor = ScaleAlpha(SubtextColor, alpha);
+        var fillColor = BazookaLensTheme.ScaleAlpha(BazookaLensTheme.PillFill, alpha);
+        var borderColor = BazookaLensTheme.ScaleAlpha(accentBase with { W = 0.78f }, alpha);
+        var accentColor = BazookaLensTheme.ScaleAlpha(accentBase, alpha);
+        var titleColor = BazookaLensTheme.ScaleAlpha(BazookaLensTheme.PrimaryText, alpha);
+        var detailColor = BazookaLensTheme.ScaleAlpha(BazookaLensTheme.MutedText, alpha);
 
-        var maxPillWidth = Math.Clamp(viewportSize.X - 48f, 220f, MaxPillWidth);
-        var leftInset = PillPadding.X + ToastAccentWidth + ToastAccentGap;
-        var maxContentWidth = Math.Max(140f, maxPillWidth - leftInset - PillPadding.X);
-        var minContentWidth = Math.Min(MinPillContentWidth, maxContentWidth);
-
+        var includeThumbnail = thumbnailHandle.HasValue;
+        var maxContentWidth = ToastLayoutPolicy.ComputeMaxContentWidth(viewportSize.X, globalScale, includeThumbnail);
         var font = ImGui.GetFont();
         var fontSize = ImGui.GetFontSize();
 
@@ -523,8 +542,8 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
         var titleSize = hasTitle ? MeasureText(toast.Title, maxContentWidth) : Vector2.Zero;
         var detailSize = hasDetail ? MeasureText(toast.Detail, maxContentWidth) : Vector2.Zero;
 
-        var desiredWidth = MathF.Ceiling(Math.Max(titleSize.X, detailSize.X)) + 4f;
-        var contentWidth = Math.Clamp(desiredWidth, minContentWidth, maxContentWidth);
+        var desiredWidth = MathF.Ceiling(MathF.Max(titleSize.X, detailSize.X));
+        var contentWidth = ToastLayoutPolicy.ComputeContentWidth(desiredWidth, maxContentWidth, globalScale);
         if (contentWidth < maxContentWidth)
         {
             titleSize = hasTitle ? MeasureText(toast.Title, contentWidth) : Vector2.Zero;
@@ -533,37 +552,57 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
 
         var titleHeight = hasTitle ? MathF.Ceiling(titleSize.Y) : 0f;
         var detailHeight = hasDetail ? MathF.Ceiling(detailSize.Y) : 0f;
-        var pillWidth = leftInset + contentWidth + PillPadding.X;
 
-        const float textGap = 3f;
-        const float bottomSafetyMargin = 2f;
-        var bodyHeight = titleHeight + detailHeight + (hasTitle && hasDetail ? textGap : 0f);
-        var pillHeight = (PillPadding.Y * 2f) + Math.Max(fontSize, bodyHeight) + bottomSafetyMargin;
+        var layout = ToastLayoutPolicy.ComputeLayout(
+            viewportPos,
+            viewportSize,
+            position,
+            globalScale,
+            contentWidth,
+            titleHeight,
+            detailHeight,
+            hasTitle,
+            hasDetail,
+            fontSize,
+            includeThumbnail);
 
-        var pillMin = new Vector2(
-            viewportPos.X + ((viewportSize.X - pillWidth) * 0.5f),
-            viewportPos.Y + TopHudMarginY);
-        var pillMax = pillMin + new Vector2(pillWidth, pillHeight);
+        drawList.AddRectFilled(layout.PillMin, layout.PillMax, ImGui.GetColorU32(fillColor), layout.Rounding);
+        drawList.AddRect(layout.PillMin, layout.PillMax, ImGui.GetColorU32(borderColor), layout.Rounding, ImDrawFlags.None, layout.BorderThickness);
 
-        drawList.AddRectFilled(pillMin, pillMax, ImGui.GetColorU32(fillColor), PillRounding);
-        drawList.AddRect(pillMin, pillMax, ImGui.GetColorU32(borderColor), PillRounding, ImDrawFlags.None, 1f);
+        if (layout.AccentMax.Y > layout.AccentMin.Y)
+            drawList.AddRectFilled(layout.AccentMin, layout.AccentMax, ImGui.GetColorU32(accentColor), 2f * globalScale);
 
-        var accentMin = new Vector2(pillMin.X + PillPadding.X, pillMin.Y + 8f);
-        var accentMax = new Vector2(accentMin.X + ToastAccentWidth, pillMax.Y - 8f);
-        if (accentMax.Y > accentMin.Y)
-            drawList.AddRectFilled(accentMin, accentMax, ImGui.GetColorU32(accentColor), 2f);
+        drawList.PushClipRect(layout.PillMin, layout.PillMax, true);
 
-        drawList.PushClipRect(pillMin, pillMax, true);
+        if (thumbnailHandle is { } handle && layout.ThumbnailMin is { } thumbMin && layout.ThumbnailSize is { } thumbSize)
+        {
+            var thumbMax = thumbMin + thumbSize;
+            drawList.AddImage(
+                handle,
+                thumbMin,
+                thumbMax,
+                Vector2.Zero,
+                Vector2.One,
+                ImGui.GetColorU32(new Vector4(1f, 1f, 1f, alpha)));
+            drawList.AddRect(
+                thumbMin,
+                thumbMax,
+                ImGui.GetColorU32(BazookaLensTheme.ScaleAlpha(BazookaLensTheme.PillBorder, alpha)),
+                BazookaLensTheme.Scaled(2f, globalScale),
+                ImDrawFlags.None,
+                MathF.Max(1f, globalScale));
+        }
 
-        var cursor = new Vector2(pillMin.X + leftInset, pillMin.Y + PillPadding.Y);
+        var cursor = layout.TextStart;
+        var textGap = ToastLayoutPolicy.LogicalTextGap * MathF.Max(0.5f, globalScale);
         if (hasTitle)
         {
-            drawList.AddText(font, fontSize, cursor, ImGui.GetColorU32(titleColor), toast.Title, contentWidth);
+            drawList.AddText(font, fontSize, cursor, ImGui.GetColorU32(titleColor), toast.Title, layout.TextWrapWidth);
             cursor.Y += titleHeight + textGap;
         }
 
         if (hasDetail)
-            drawList.AddText(font, fontSize, cursor, ImGui.GetColorU32(detailColor), toast.Detail, contentWidth);
+            drawList.AddText(font, fontSize, cursor, ImGui.GetColorU32(detailColor), toast.Detail, layout.TextWrapWidth);
 
         drawList.PopClipRect();
     }
@@ -574,10 +613,5 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
             return Vector2.Zero;
 
         return ImGui.CalcTextSize(text, false, wrapWidth);
-    }
-
-    private static Vector4 ScaleAlpha(Vector4 color, float alpha)
-    {
-        return color with { W = Math.Clamp(color.W * alpha, 0f, 1f) };
     }
 }

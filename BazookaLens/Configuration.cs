@@ -14,6 +14,14 @@ internal sealed class Configuration : IPluginConfiguration
     public const int MaxJpegQuality = 100;
     public const int DefaultShareJpgMaxEdge = 2048;
     public const int LargeShareJpgMaxEdge = 4096;
+    public const float MinGuideOpacity = 0.15f;
+    public const float MaxGuideOpacity = 1.0f;
+    public const float DefaultGuideOpacity = 0.75f;
+    public const uint DefaultGuideColorRgba = 0xFFFFFFFFu;
+    public const float MinVeilOpacity = 0.0f;
+    public const float MaxVeilOpacity = 0.85f;
+    public const float DefaultOverlayVeilOpacity = 0.58f;
+    public const float DefaultPreviewVeilOpacity = 0.30f;
 
     public int Version { get; set; }
 
@@ -23,9 +31,15 @@ internal sealed class Configuration : IPluginConfiguration
 
     public ReShadeWaitPolicy WaitPolicy { get; set; } = ReShadeWaitPolicy.Auto;
 
+    public bool KeepGameUi { get; set; }
+
     public bool RegionEnabled { get; set; }
 
     public CaptureRegion? Region { get; set; }
+
+    public bool AspectLock { get; set; }
+
+    public bool RegionSnapEnabled { get; set; } = true;
 
     public string? SaveDirectory { get; set; }
 
@@ -45,6 +59,16 @@ internal sealed class Configuration : IPluginConfiguration
 
     public int GridColumns { get; set; } = GuideLayout.DefaultGridColumns;
 
+    public int GoldenSpiralOrientation { get; set; }
+
+    public float GuideOpacity { get; set; } = DefaultGuideOpacity;
+
+    public uint GuideColorRgba { get; set; } = DefaultGuideColorRgba;
+
+    public float OverlayVeilOpacity { get; set; } = DefaultOverlayVeilOpacity;
+
+    public float PreviewVeilOpacity { get; set; } = DefaultPreviewVeilOpacity;
+
     public bool ShowCaptureProgressHud { get; set; } = true;
 
     public bool EnableShutterFlash { get; set; } = true;
@@ -52,6 +76,18 @@ internal sealed class Configuration : IPluginConfiguration
     public bool EnableShutterSound { get; set; } = true;
 
     public bool ShowCompletionToast { get; set; } = true;
+
+    public ToastPosition ToastPosition { get; set; } = ToastPosition.TopCenter;
+
+    public bool ShowToastThumbnail { get; set; } = true;
+
+    public bool MiniBarAutoOpenInGpose { get; set; }
+
+    public bool MiniBarAutoCloseOnLeaveGpose { get; set; } = true;
+
+    public MiniBarDockEdge MiniBarDockEdge { get; set; } = MiniBarDockEdge.Top;
+
+    public float MiniBarOffsetX { get; set; }
 
     public void Sanitize()
     {
@@ -63,8 +99,16 @@ internal sealed class Configuration : IPluginConfiguration
         if (!CaptureScalePolicy.IsValid(this.Scale, out _))
             this.Scale = CaptureScalePolicy.DefaultScale;
 
+        if (!Enum.IsDefined(this.GuideMode))
+            this.GuideMode = GuideMode.RuleOfThirds;
+
         this.GridRows = GuideLayout.ClampGridDivision(this.GridRows);
         this.GridColumns = GuideLayout.ClampGridDivision(this.GridColumns);
+        this.GoldenSpiralOrientation = Math.Clamp(this.GoldenSpiralOrientation, 0, 3);
+        this.GuideOpacity = SanitizeFloat(this.GuideOpacity, MinGuideOpacity, MaxGuideOpacity, DefaultGuideOpacity);
+        this.OverlayVeilOpacity = SanitizeFloat(this.OverlayVeilOpacity, MinVeilOpacity, MaxVeilOpacity, DefaultOverlayVeilOpacity);
+        this.PreviewVeilOpacity = SanitizeFloat(this.PreviewVeilOpacity, MinVeilOpacity, MaxVeilOpacity, DefaultPreviewVeilOpacity);
+
         if (!Enum.IsDefined(this.ImageFormat))
             this.ImageFormat = CaptureImageFormat.Png;
 
@@ -72,6 +116,23 @@ internal sealed class Configuration : IPluginConfiguration
         this.ShareJpgMaxEdge = this.ShareJpgMaxEdge == LargeShareJpgMaxEdge
             ? LargeShareJpgMaxEdge
             : DefaultShareJpgMaxEdge;
+
+        if (!Enum.IsDefined(this.ToastPosition))
+            this.ToastPosition = ToastPosition.TopCenter;
+
+        if (!Enum.IsDefined(this.MiniBarDockEdge))
+            this.MiniBarDockEdge = MiniBarDockEdge.Top;
+
+        if (float.IsNaN(this.MiniBarOffsetX) || float.IsInfinity(this.MiniBarOffsetX))
+            this.MiniBarOffsetX = 0f;
+    }
+
+    private static float SanitizeFloat(float value, float min, float max, float fallback)
+    {
+        if (float.IsNaN(value) || float.IsInfinity(value))
+            return fallback;
+
+        return Math.Clamp(value, min, max);
     }
 
     public void Save()

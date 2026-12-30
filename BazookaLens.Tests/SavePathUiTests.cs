@@ -5,48 +5,68 @@ public sealed class SavePathUiTests
     [Fact]
     public void SavePathControlsDoNotRenderSeparateApplyButton()
     {
+        Assert.DoesNotContain("Apply##SavePath", ReadSettingsSectionSource(), StringComparison.Ordinal);
         Assert.DoesNotContain("Apply##SavePath", ReadMainWindowSource(), StringComparison.Ordinal);
     }
 
     [Fact]
-    public void SavePathControlsUseFolderIconDialogAndErrorRecovery()
+    public void MainWindowIsSingleViewWithFixedHeaderScrollableBodyAndFixedFooter()
     {
-        var source = ReadMainWindowSource();
+        var mainSource = ReadMainWindowSource();
+        var footerSource = ReadFooterSectionSource();
 
-        Assert.Contains("FontAwesomeIcon.FolderOpen", source, StringComparison.Ordinal);
-        Assert.Contains("OpenFolderDialog", source, StringComparison.Ordinal);
-        Assert.Contains("Use Default##SavePath", source, StringComparison.Ordinal);
-        Assert.Contains("Revert##SavePath", source, StringComparison.Ordinal);
-        Assert.Contains("if (this.savePathError is not null)", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("BeginTabBar", mainSource, StringComparison.Ordinal);
+        Assert.Contains("ImGui.BeginChild(\"##MainBody\"", mainSource, StringComparison.Ordinal);
+        Assert.Contains("BazookaLensTheme.FooterHeight", mainSource, StringComparison.Ordinal);
+        Assert.Contains("LastCaptureFooterRenderer.Draw(", mainSource, StringComparison.Ordinal);
+        Assert.Contains("ImGui.BeginChild(\"##LastCaptureFooter\"", footerSource, StringComparison.Ordinal);
+        Assert.Contains("Open##LastResult", footerSource, StringComparison.Ordinal);
+        Assert.Contains("Copy##LastResult", footerSource, StringComparison.Ordinal);
+        Assert.Contains("Share JPG##LastResult", footerSource, StringComparison.Ordinal);
+        Assert.Contains("Folder##LastResult", footerSource, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void FormatControlsAreRenderedAfterSavePathInsideSettingsTab()
+    public void SettingsWindowOwnsFileDialogSavePathFormatKeepGameUiGuidesFeedbackAndDiagnostics()
     {
-        var source = ReadMainWindowSource();
+        var settingsWindowSource = ReadSettingsWindowSource();
+        var settingsSectionsSource = ReadSettingsSectionSource();
 
-        Assert.Contains("ImGui.BeginTabBar(\"BazookaLensTabs\")", source, StringComparison.Ordinal);
-        Assert.Contains("ImGui.BeginTabItem(\"Capture\")", source, StringComparison.Ordinal);
-        Assert.Contains("ImGui.BeginTabItem(\"Settings\")", source, StringComparison.Ordinal);
-        Assert.Contains("this.DrawFormatControls();", source, StringComparison.Ordinal);
+        Assert.Contains("FileDialogManager", settingsWindowSource, StringComparison.Ordinal);
+        Assert.Contains("OpenFolderDialog", settingsWindowSource, StringComparison.Ordinal);
+        Assert.Contains("FontAwesomeIcon.FolderOpen", settingsSectionsSource, StringComparison.Ordinal);
+        Assert.Contains("Use Default##SavePath", settingsSectionsSource, StringComparison.Ordinal);
+        Assert.Contains("Revert##SavePath", settingsSectionsSource, StringComparison.Ordinal);
+        Assert.Contains("if (draftState.SavePathError is not null)", settingsSectionsSource, StringComparison.Ordinal);
         Assert.True(
-            source.IndexOf("this.DrawSavePathControls(ref textInputActive);", StringComparison.Ordinal) <
-            source.IndexOf("this.DrawFormatControls();", StringComparison.Ordinal));
-        Assert.Contains("Image Format", source, StringComparison.Ordinal);
-        Assert.Contains("Additional wait frames", source, StringComparison.Ordinal);
+            settingsSectionsSource.IndexOf("DrawSavePathControls(", StringComparison.Ordinal) <
+            settingsSectionsSource.IndexOf("DrawFormatControls(", StringComparison.Ordinal));
+        Assert.Contains("Image Format##SettingsFormat", settingsSectionsSource, StringComparison.Ordinal);
+        Assert.Contains("Keep game UI##SettingsKeepGameUi", settingsSectionsSource, StringComparison.Ordinal);
+        Assert.Contains("other open Dalamud plugin windows", settingsSectionsSource, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Additional wait frames##SettingsExtraWait", settingsSectionsSource, StringComparison.Ordinal);
+        Assert.Contains("Last focus:", settingsSectionsSource, StringComparison.Ordinal);
+        Assert.Contains("Toast position##SettingsToastPosition", settingsSectionsSource, StringComparison.Ordinal);
+        Assert.Contains("Auto-open Mini Bar when entering GPose", settingsSectionsSource, StringComparison.Ordinal);
     }
 
-    private static string ReadMainWindowSource()
+    private static string ReadMainWindowSource() => ReadRepoFile("BazookaLens", "Windows", "BazookaLensWindow.cs");
+
+    private static string ReadFooterSectionSource() => ReadRepoFile("BazookaLens", "Windows", "Sections", "LastCaptureFooterRenderer.cs");
+
+    private static string ReadSettingsWindowSource() => ReadRepoFile("BazookaLens", "Windows", "SettingsWindow.cs");
+
+    private static string ReadSettingsSectionSource() => ReadRepoFile("BazookaLens", "Windows", "Sections", "SettingsSectionsRenderer.cs");
+
+    private static string ReadRepoFile(params string[] segments)
     {
-        var path = Path.GetFullPath(Path.Combine(
-            AppContext.BaseDirectory,
-            "..",
-            "..",
-            "..",
-            "..",
-            "BazookaLens",
-            "Windows",
-            "BazookaLensWindow.cs"));
-        return File.ReadAllText(path);
+        var parts = new string[segments.Length + 5];
+        parts[0] = AppContext.BaseDirectory;
+        parts[1] = "..";
+        parts[2] = "..";
+        parts[3] = "..";
+        parts[4] = "..";
+        Array.Copy(segments, 0, parts, 5, segments.Length);
+        return File.ReadAllText(Path.GetFullPath(Path.Combine(parts)));
     }
 }

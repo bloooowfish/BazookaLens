@@ -39,26 +39,20 @@ public sealed class RegionSelectionStateTests
     }
 
     [Fact]
-    public void OverlayInputDoesNotReservePluginWindowBounds()
-    {
-        var region = new UiScreenRect(50, 50, 800, 600);
-
-        Assert.Equal(RegionDragHandle.TopLeft, RegionOverlayInput.ResolveHandle(new System.Numerics.Vector2(50, 50), region));
-        Assert.Equal(RegionDragHandle.Move, RegionOverlayInput.ResolveHandle(new System.Numerics.Vector2(200, 200), region));
-        Assert.Equal(RegionDragHandle.Move, RegionOverlayInput.ResolveHandle(new System.Numerics.Vector2(700, 300), region));
-    }
-
-    [Fact]
-    public void OverlayInputOnlyHandlesRegionBodyAndCornerAnchors()
+    public void OverlayInputResolvesCornersEdgesAndCenterMoveHandleWhileLeavingInteriorClickThrough()
     {
         var region = new UiScreenRect(100, 100, 400, 300);
 
-        Assert.Equal(RegionDragHandle.TopLeft, RegionOverlayInput.ResolveHandle(new System.Numerics.Vector2(100, 100), region));
-        Assert.Equal(RegionDragHandle.TopRight, RegionOverlayInput.ResolveHandle(new System.Numerics.Vector2(500, 100), region));
-        Assert.Equal(RegionDragHandle.BottomLeft, RegionOverlayInput.ResolveHandle(new System.Numerics.Vector2(100, 400), region));
-        Assert.Equal(RegionDragHandle.BottomRight, RegionOverlayInput.ResolveHandle(new System.Numerics.Vector2(500, 400), region));
-        Assert.Equal(RegionDragHandle.Move, RegionOverlayInput.ResolveHandle(new System.Numerics.Vector2(300, 250), region));
-        Assert.Null(RegionOverlayInput.ResolveHandle(new System.Numerics.Vector2(50, 50), region));
+        Assert.Equal(RegionDragHandle.TopLeft, RegionOverlayInput.ResolveHandle(new Vector2(100, 100), region));
+        Assert.Equal(RegionDragHandle.TopRight, RegionOverlayInput.ResolveHandle(new Vector2(500, 100), region));
+        Assert.Equal(RegionDragHandle.BottomLeft, RegionOverlayInput.ResolveHandle(new Vector2(100, 400), region));
+        Assert.Equal(RegionDragHandle.BottomRight, RegionOverlayInput.ResolveHandle(new Vector2(500, 400), region));
+        Assert.Equal(RegionDragHandle.Move, RegionOverlayInput.ResolveHandle(new Vector2(300, 250), region));
+
+        // Open interior away from center grip and exterior both return null for click-through camera control.
+        Assert.Null(RegionOverlayInput.ResolveHandle(new Vector2(200, 200), region));
+        Assert.Null(RegionOverlayInput.ResolveHandle(new Vector2(420, 300), region));
+        Assert.Null(RegionOverlayInput.ResolveHandle(new Vector2(50, 50), region));
     }
 
     [Fact]
@@ -66,8 +60,8 @@ public sealed class RegionSelectionStateTests
     {
         var region = new UiScreenRect(100, 100, 400, 300);
 
-        Assert.Equal(RegionDragHandle.TopLeft, RegionOverlayInput.ResolveHandle(new System.Numerics.Vector2(123, 123), region));
-        Assert.Equal(RegionDragHandle.Move, RegionOverlayInput.ResolveHandle(new System.Numerics.Vector2(125, 125), region));
+        Assert.Equal(RegionDragHandle.TopLeft, RegionOverlayInput.ResolveHandle(new Vector2(123, 123), region));
+        Assert.Null(RegionOverlayInput.ResolveHandle(new Vector2(125, 125), region));
     }
 
     [Fact]
@@ -96,32 +90,6 @@ public sealed class RegionSelectionStateTests
     }
 
     [Fact]
-    public void OverlayRightClickCloseUsesEdgeTrigger()
-    {
-        Assert.True(RegionOverlayInput.ShouldCloseFromRightClick(rightPressed: true, wasRightPressed: false));
-        Assert.False(RegionOverlayInput.ShouldCloseFromRightClick(rightPressed: true, wasRightPressed: true));
-        Assert.False(RegionOverlayInput.ShouldCloseFromRightClick(rightPressed: false, wasRightPressed: false));
-    }
-
-    [Fact]
-    public void OverlayRightClickCloseSkipsDrawingOnCloseFrame()
-    {
-        var closeFrame = RegionOverlayInput.DecideCloseBeforeDraw(rightPressed: true, wasRightPressed: false);
-        var heldFrame = RegionOverlayInput.DecideCloseBeforeDraw(rightPressed: true, wasRightPressed: true);
-        var releasedFrame = RegionOverlayInput.DecideCloseBeforeDraw(rightPressed: false, wasRightPressed: true);
-
-        Assert.True(closeFrame.ShouldCloseBeforeDraw);
-        Assert.False(closeFrame.ShouldDrawOverlay);
-        Assert.False(closeFrame.NextWasRightPressed);
-        Assert.False(heldFrame.ShouldCloseBeforeDraw);
-        Assert.True(heldFrame.ShouldDrawOverlay);
-        Assert.True(heldFrame.NextWasRightPressed);
-        Assert.False(releasedFrame.ShouldCloseBeforeDraw);
-        Assert.True(releasedFrame.ShouldDrawOverlay);
-        Assert.False(releasedFrame.NextWasRightPressed);
-    }
-
-    [Fact]
     public void MoveClampsRegionInsideViewport()
     {
         var state = new RegionSelectionState(90, 80, 40, 30);
@@ -129,6 +97,17 @@ public sealed class RegionSelectionStateTests
         var moved = state.ApplyDrag(RegionDragHandle.Move, 100, 100, 160, 120);
 
         Assert.Equal(new RegionSelectionState(120, 90, 40, 30), moved);
+    }
+
+    [Fact]
+    public void NudgeMovesByExactPixelsAndClampsInsideViewport()
+    {
+        var state = new RegionSelectionState(100, 100, 200, 150);
+
+        Assert.Equal(new RegionSelectionState(101, 100, 200, 150), state.Nudge(1, 0, 1920, 1080));
+        Assert.Equal(new RegionSelectionState(90, 110, 200, 150), state.Nudge(-10, 10, 1920, 1080));
+        Assert.Equal(new RegionSelectionState(0, 0, 200, 150), state.Nudge(-500, -500, 1920, 1080));
+        Assert.Equal(new RegionSelectionState(1720, 930, 200, 150), state.Nudge(5000, 5000, 1920, 1080));
     }
 
     [Theory]
@@ -222,6 +201,155 @@ public sealed class RegionSelectionStateTests
     }
 
     [Fact]
+    public void LockedAspectEdgeResizeAnchorsOppositeEdgeAndExpandsSymmetricallyAroundCenter()
+    {
+        var state = new RegionSelectionState(400, 300, 200, 200);
+
+        // Top edge dragged up by 100 -> Bottom stays at 500, height=300, width=300 centered at x=500 -> x=350.
+        var topResized = state.ApplyDrag(RegionDragHandle.Top, 0, -100, 1000, 1000, 1.0);
+        Assert.Equal(new RegionSelectionState(350, 200, 300, 300), topResized);
+
+        // Bottom edge dragged down by 100 -> Top stays at 300, height=300, width=300 centered at x=500 -> x=350.
+        var bottomResized = state.ApplyDrag(RegionDragHandle.Bottom, 0, 100, 1000, 1000, 1.0);
+        Assert.Equal(new RegionSelectionState(350, 300, 300, 300), bottomResized);
+
+        // Left edge dragged left by 100 -> Right stays at 600, width=300, height=300 centered at y=400 -> y=250.
+        var leftResized = state.ApplyDrag(RegionDragHandle.Left, -100, 0, 1000, 1000, 1.0);
+        Assert.Equal(new RegionSelectionState(300, 250, 300, 300), leftResized);
+
+        // Right edge dragged right by 100 -> Left stays at 400, width=300, height=300 centered at y=400 -> y=250.
+        var rightResized = state.ApplyDrag(RegionDragHandle.Right, 100, 0, 1000, 1000, 1.0);
+        Assert.Equal(new RegionSelectionState(400, 250, 300, 300), rightResized);
+    }
+
+    [Fact]
+    public void LockedAspectEdgeResizeClampsWithinViewportWithoutBreakingRatio()
+    {
+        // 2:1 ratio on 1000x1000 viewport; dragging Bottom way down hits width=1000 cap so height stops at 500.
+        var wide = new RegionSelectionState(100, 100, 800, 400);
+        var clampedWide = wide.ApplyDrag(RegionDragHandle.Bottom, 0, 500, 1000, 1000, 2.0);
+        Assert.Equal(new RegionSelectionState(0, 100, 1000, 500), clampedWide);
+
+        // 1:2 portrait ratio on 1000x1000 viewport; dragging Right way out hits height=1000 cap so width stops at 500.
+        var tall = new RegionSelectionState(100, 100, 400, 800);
+        var clampedTall = tall.ApplyDrag(RegionDragHandle.Right, 500, 0, 1000, 1000, 0.5);
+        Assert.Equal(new RegionSelectionState(100, 0, 500, 1000), clampedTall);
+
+        // Minimum clamp on 16:9 Right edge does not squish below ratio-preserving min width (~28x16).
+        var minClamped = new RegionSelectionState(100, 100, 160, 90)
+            .ApplyDrag(RegionDragHandle.Right, -500, 0, 1000, 1000, 16.0 / 9.0);
+        Assert.Equal(28, minClamped.Width);
+        Assert.Equal(16, minClamped.Height);
+    }
+
+    [Fact]
+    public void RegionSnapperSnapsMoveToViewportEdgesAndCenterlinesWithinThreshold()
+    {
+        // Near top-left corner within 8px.
+        var nearOrigin = RegionSnapper.ApplySnap(
+            new RegionSelectionState(6, 7, 400, 300),
+            RegionDragHandle.Move,
+            1920,
+            1080);
+        Assert.Equal(new RegionSelectionState(0, 0, 400, 300), nearOrigin.State);
+        Assert.Equal(0, nearOrigin.SnapGuideX);
+        Assert.Equal(0, nearOrigin.SnapGuideY);
+
+        // Near bottom-right corner within 8px.
+        var nearBottomRight = RegionSnapper.ApplySnap(
+            new RegionSelectionState(1514, 775, 400, 300),
+            RegionDragHandle.Move,
+            1920,
+            1080);
+        Assert.Equal(new RegionSelectionState(1520, 780, 400, 300), nearBottomRight.State);
+        Assert.Equal(1920, nearBottomRight.SnapGuideX);
+        Assert.Equal(1080, nearBottomRight.SnapGuideY);
+
+        // Near viewport centerlines (centered position for 400x300 on 1920x1080 is x=760, y=390).
+        var nearCenter = RegionSnapper.ApplySnap(
+            new RegionSelectionState(766, 384, 400, 300),
+            RegionDragHandle.Move,
+            1920,
+            1080);
+        Assert.Equal(new RegionSelectionState(760, 390, 400, 300), nearCenter.State);
+        Assert.Equal(960, nearCenter.SnapGuideX);
+        Assert.Equal(540, nearCenter.SnapGuideY);
+
+        // Outside 8px threshold -> no snap.
+        var outside = RegionSnapper.ApplySnap(
+            new RegionSelectionState(9, 9, 400, 300),
+            RegionDragHandle.Move,
+            1920,
+            1080);
+        Assert.Equal(new RegionSelectionState(9, 9, 400, 300), outside.State);
+        Assert.Null(outside.SnapGuideX);
+        Assert.Null(outside.SnapGuideY);
+    }
+
+    [Fact]
+    public void RegionSnapperSnapsUnlockedAndLockedResizeEdgesAndCorners()
+    {
+        // Unlocked Right edge snaps to viewport centerline (960).
+        var rightUnlocked = RegionSnapper.ApplySnap(
+            new RegionSelectionState(200, 100, 755, 400),
+            RegionDragHandle.Right,
+            1920,
+            1080);
+        Assert.Equal(new RegionSelectionState(200, 100, 760, 400), rightUnlocked.State);
+        Assert.Equal(960, rightUnlocked.SnapGuideX);
+        Assert.Null(rightUnlocked.SnapGuideY);
+
+        // Locked 1:1 Bottom edge snaps to viewport bottom (1080) while preserving 1:1 ratio.
+        var bottomLocked = RegionSnapper.ApplySnap(
+            new RegionSelectionState(500, 500, 574, 574),
+            RegionDragHandle.Bottom,
+            1920,
+            1080,
+            lockedAspectRatio: 1.0);
+        Assert.Equal(1080, bottomLocked.State.Y + bottomLocked.State.Height);
+        Assert.Equal(580, bottomLocked.State.Height);
+        Assert.Equal(580, bottomLocked.State.Width);
+        Assert.Equal(1080, bottomLocked.SnapGuideY);
+
+        // Locked 16:9 BottomRight corner snaps Right edge to centerline (960) while keeping anchor (100, 100) and ratio.
+        var cornerLocked = RegionSnapper.ApplySnap(
+            new RegionSelectionState(100, 100, 855, 481),
+            RegionDragHandle.BottomRight,
+            1920,
+            1080,
+            lockedAspectRatio: 16.0 / 9.0);
+        Assert.Equal(100, cornerLocked.State.X);
+        Assert.Equal(100, cornerLocked.State.Y);
+        Assert.Equal(860, cornerLocked.State.Width);
+        Assert.Equal(484, cornerLocked.State.Height);
+        Assert.Equal(960, cornerLocked.SnapGuideX);
+    }
+
+    [Fact]
+    public void RegionUndoStackMaintainsLifoOrderAndCapsAtThirtyTwoEntries()
+    {
+        var stack = new RegionUndoStack();
+        Assert.False(stack.CanUndo);
+        Assert.Equal(0, stack.Count);
+        Assert.False(stack.TryPop(out _));
+
+        for (var i = 1; i <= 40; i++)
+            stack.Push(new CaptureRegion(i, i, 100, 100));
+
+        Assert.True(stack.CanUndo);
+        Assert.Equal(RegionUndoStack.DefaultCapacity, stack.Count);
+
+        for (var expected = 40; expected >= 9; expected--)
+        {
+            Assert.True(stack.TryPop(out var popped));
+            Assert.Equal(new CaptureRegion(expected, expected, 100, 100), popped);
+        }
+
+        Assert.False(stack.CanUndo);
+        Assert.False(stack.TryPop(out _));
+    }
+
+    [Fact]
     public void OverlayInputResolvesEdgeHandlesAndGivesCornersPriority()
     {
         Assert.True(RegionOverlayInput.DefaultEdgeThickness <= 10f);
@@ -275,8 +403,6 @@ public sealed class RegionSelectionStateTests
     [Fact]
     public void LockedAspectCornerResizeClampsBothAxesAtViewportBoundaryWithoutSquishing()
     {
-        // Top boundary is only 50px away while left boundary is 200px away.
-        // Dragging TopLeft by (-200, -200) with 1:1 ratio must stop both axes at +50px (250x250), not 350x250.
         var state = new RegionSelectionState(200, 50, 200, 200);
 
         var resized = state.ApplyDrag(RegionDragHandle.TopLeft, -200, -200, 1000, 1000, 1.0);
@@ -287,7 +413,6 @@ public sealed class RegionSelectionStateTests
     [Fact]
     public void LockedAspectCornerResizeClampsAtMinimumWithoutSquishing()
     {
-        // 9:16 portrait ratio: minimum width is 16, so minimum height must stay ~28 instead of squishing to 16x16.
         var state = new RegionSelectionState(100, 100, 90, 160);
 
         var resized = state.ApplyDrag(RegionDragHandle.BottomRight, -500, -500, 1000, 1000, 9.0 / 16.0);
@@ -344,20 +469,40 @@ public sealed class RegionSelectionStateTests
     }
 
     [Fact]
+    public void AspectPresetDropdownOptionsAndFlipOrientationWorkForAllRatios()
+    {
+        Assert.Equal("Free", RegionAspectPreset.DropdownOptions[0].Label);
+        Assert.Null(RegionAspectPreset.DropdownOptions[0].Ratio);
+        Assert.Contains(RegionAspectPreset.DropdownOptions, option => option.Label == "4:5");
+        Assert.Contains(RegionAspectPreset.DropdownOptions, option => option.Label == "16:9");
+        Assert.Contains(RegionAspectPreset.DropdownOptions, option => option.Label == "9:16");
+
+        var portrait = new CaptureRegion(600, 100, 800, 1000);
+        Assert.Equal("Free", RegionAspectPreset.FormatDropdownPreview(portrait, aspectLock: false));
+        Assert.Equal("4:5", RegionAspectPreset.FormatDropdownPreview(portrait, aspectLock: true));
+
+        var flipped = RegionAspectPreset.FlipOrientation(portrait, 2560, 1440);
+        Assert.Equal("5:4", RegionAspectPreset.FormatAspectRatio(flipped.Width, flipped.Height));
+
+        var freeOption = RegionAspectPreset.DropdownOptions[0];
+        var fourFiveOption = RegionAspectPreset.DropdownOptions.Single(o => o.Label == "4:5");
+        Assert.True(RegionAspectPreset.IsDropdownOptionSelected(freeOption, portrait, aspectLock: false));
+        Assert.False(RegionAspectPreset.IsDropdownOptionSelected(fourFiveOption, portrait, aspectLock: false));
+        Assert.True(RegionAspectPreset.IsDropdownOptionSelected(fourFiveOption, portrait, aspectLock: true));
+    }
+
+    [Fact]
     public void ComputeLabelPositionPrefersAboveThenBelowThenInside()
     {
         var viewport = new UiScreenRect(0, 0, 1920, 1080);
         var labelSize = new Vector2(260, 28);
 
-        // Room above region.
         var above = RegionOverlayInput.ComputeLabelPosition(new UiScreenRect(300, 120, 500, 400), viewport, labelSize);
         Assert.Equal(new Vector2(300, 84), above);
 
-        // Not enough room above, plenty of room below.
         var below = RegionOverlayInput.ComputeLabelPosition(new UiScreenRect(300, 20, 500, 400), viewport, labelSize);
         Assert.Equal(new Vector2(300, 428), below);
 
-        // Neither above nor below fits; place inside below top-left anchor.
         var inside = RegionOverlayInput.ComputeLabelPosition(new UiScreenRect(0, 0, 1920, 1080), viewport, labelSize);
         Assert.Equal(new Vector2(8, 32), inside);
     }

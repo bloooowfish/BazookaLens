@@ -17,7 +17,7 @@ internal sealed class CaptureSettingsProvider
         var region = this.configuration.RegionEnabled ? this.configuration.Region : null;
         return new CaptureOptions(
             CaptureTiming.AfterImGui,
-            HideGameUi: true,
+            HideGameUi: !this.configuration.KeepGameUi,
             region,
             scale,
             this.configuration.ExtraWaitFrames,

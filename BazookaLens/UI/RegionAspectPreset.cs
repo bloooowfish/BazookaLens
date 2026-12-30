@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using BazookaLens.Capture;
 
 namespace BazookaLens.UI;
@@ -11,6 +12,10 @@ internal readonly record struct RegionAspectPresetState(
     bool IsFlipped,
     double? NextRatio,
     string? NextLabel);
+
+internal readonly record struct RegionAspectDropdownOption(
+    string Label,
+    double? Ratio);
 
 internal readonly record struct RegionAspectPreset(
     string Label,
@@ -56,6 +61,8 @@ internal readonly record struct RegionAspectPreset(
     public static IReadOnlyList<RegionAspectPreset> RatioPresets { get; } = Presets
         .Where(preset => preset.Ratio is not null)
         .ToArray();
+
+    public static IReadOnlyList<RegionAspectDropdownOption> DropdownOptions { get; } = BuildDropdownOptions();
 
     public bool CanFlip => this.Ratio is not null && this.FlippedRatio is not null && this.FlippedLabel is not null;
 
@@ -118,6 +125,41 @@ internal readonly record struct RegionAspectPreset(
     {
         var state = preset.GetDisplayState(current);
         return ApplyPreset(current, state.NextRatio, viewportWidth, viewportHeight);
+    }
+
+    public static CaptureRegion FlipOrientation(
+        CaptureRegion current,
+        int viewportWidth,
+        int viewportHeight)
+    {
+        if (current.Width <= 0 || current.Height <= 0)
+            return RegionSelectionDefaults.CreateCenteredRegion(viewportWidth, viewportHeight);
+
+        var flippedRatio = current.Height / (double)current.Width;
+        return ApplyPreset(current, flippedRatio, viewportWidth, viewportHeight);
+    }
+
+    public static string FormatDropdownPreview(CaptureRegion region, bool aspectLock)
+    {
+        if (!aspectLock)
+            return "Free";
+
+        return FormatAspectRatio(region.Width, region.Height);
+    }
+
+    public static bool IsDropdownOptionSelected(
+        RegionAspectDropdownOption option,
+        CaptureRegion region,
+        bool aspectLock)
+    {
+        if (option.Ratio is null)
+            return !aspectLock;
+
+        if (!aspectLock || region.Width <= 0 || region.Height <= 0)
+            return false;
+
+        var currentRatio = region.Width / (double)region.Height;
+        return Math.Abs(currentRatio - option.Ratio.Value) <= RatioMatchTolerance;
     }
 
     public static CaptureRegion ApplyPreset(
@@ -197,6 +239,19 @@ internal readonly record struct RegionAspectPreset(
             return $"{simplifiedWidth}:{simplifiedHeight}";
 
         return $"{ratio.ToString("0.00", CultureInfo.InvariantCulture)}:1";
+    }
+
+    private static RegionAspectDropdownOption[] BuildDropdownOptions()
+    {
+        var options = new List<RegionAspectDropdownOption>(16);
+        foreach (var preset in Presets)
+        {
+            options.Add(new RegionAspectDropdownOption(preset.Label, preset.Ratio));
+            if (preset.CanFlip)
+                options.Add(new RegionAspectDropdownOption(preset.FlippedLabel!, preset.FlippedRatio));
+        }
+
+        return options.ToArray();
     }
 
     private static int GreatestCommonDivisor(int a, int b)

@@ -1,5 +1,9 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Numerics;
 using BazookaLens.UI;
+using BazookaLens.UI.Theme;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Game.ClientState.Keys;
 using Dalamud.Interface.Windowing;
@@ -8,13 +12,8 @@ namespace BazookaLens.Windows;
 
 internal sealed class ShortcutCaptureOverlayWindow : Window, IDisposable
 {
-    private static readonly Vector2 PanelSize = new(420, 215);
-    private static readonly Vector2 PanelPadding = new(18, 16);
-    private static readonly Vector4 BackdropColor = new(0f, 0f, 0f, 0.62f);
-    private static readonly Vector4 PanelFillColor = new(0.08f, 0.09f, 0.11f, 0.96f);
-    private static readonly Vector4 PanelBorderColor = new(1f, 1f, 1f, 0.18f);
-    private static readonly Vector4 MutedTextColor = new(0.72f, 0.75f, 0.80f, 1f);
-    private static readonly Vector4 ErrorTextColor = new(1f, 0.35f, 0.35f, 1f);
+    private static readonly Vector2 LogicalPanelSize = new(420f, 215f);
+    private static readonly Vector2 LogicalPanelPadding = new(18f, 16f);
 
     private readonly Configuration configuration;
     private readonly OwnUiSuppressionController ownUiSuppressionController;
@@ -86,32 +85,40 @@ internal sealed class ShortcutCaptureOverlayWindow : Window, IDisposable
         this.captureUiState.IsShortcutRecording = true;
         ImGui.SetNextFrameWantCaptureKeyboard(true);
 
+        var uiScale = BazookaLensTheme.UiScale;
         var viewport = ImGui.GetMainViewport();
         var drawList = ImGui.GetWindowDrawList();
         var viewportPos = viewport.Pos;
         var viewportSize = viewport.Size;
         var viewportMax = viewportPos + viewportSize;
-        drawList.AddRectFilled(viewportPos, viewportMax, ImGui.GetColorU32(BackdropColor));
+        drawList.AddRectFilled(viewportPos, viewportMax, ImGui.GetColorU32(BazookaLensTheme.BackdropVeil));
 
-        var panelPos = viewportPos + (viewportSize - PanelSize) / 2f;
-        drawList.AddRectFilled(panelPos, panelPos + PanelSize, ImGui.GetColorU32(PanelFillColor), 6f);
-        drawList.AddRect(panelPos, panelPos + PanelSize, ImGui.GetColorU32(PanelBorderColor), 6f);
+        var scaledPanelSize = BazookaLensTheme.Scaled(LogicalPanelSize, uiScale);
+        var panelSize = new Vector2(
+            MathF.Min(scaledPanelSize.X, MathF.Max(160f, viewportSize.X - BazookaLensTheme.Scaled(32f, uiScale))),
+            MathF.Min(scaledPanelSize.Y, MathF.Max(120f, viewportSize.Y - BazookaLensTheme.Scaled(32f, uiScale))));
+        var panelPadding = BazookaLensTheme.Scaled(LogicalPanelPadding, uiScale);
+        var panelRounding = BazookaLensTheme.Scaled(BazookaLensTheme.PillRounding, uiScale);
+
+        var panelPos = viewportPos + ((viewportSize - panelSize) * 0.5f);
+        drawList.AddRectFilled(panelPos, panelPos + panelSize, ImGui.GetColorU32(BazookaLensTheme.PanelFill), panelRounding);
+        drawList.AddRect(panelPos, panelPos + panelSize, ImGui.GetColorU32(BazookaLensTheme.PillBorder), panelRounding, ImDrawFlags.None, MathF.Max(1f, uiScale));
 
         ImGui.SetCursorScreenPos(viewportPos);
         ImGui.InvisibleButton("##BazookaLensShortcutOverlayBackdrop", viewportSize);
         ImGui.SetItemAllowOverlap();
 
-        ImGui.SetCursorScreenPos(panelPos + PanelPadding);
+        ImGui.SetCursorScreenPos(panelPos + panelPadding);
         ImGui.BeginGroup();
-        ImGui.PushTextWrapPos(panelPos.X + PanelSize.X - PanelPadding.X);
+        ImGui.PushTextWrapPos(panelPos.X + panelSize.X - panelPadding.X);
         ImGui.TextUnformatted("Press a new shortcut");
-        ImGui.TextColored(MutedTextColor, "Ctrl / Shift / Alt + key (max 2 modifiers), or F1-F24 alone.");
-        ImGui.TextColored(MutedTextColor, "Esc cancels · Backspace / Delete clears.");
+        ImGui.TextColored(BazookaLensTheme.MutedText, "Ctrl / Shift / Alt + key (max 2 modifiers), or F1-F24 alone.");
+        ImGui.TextColored(BazookaLensTheme.MutedText, "Esc cancels \u00B7 Backspace / Delete clears.");
         ImGui.Spacing();
         ImGui.TextUnformatted($"Saved: {KeyboardShortcut.Format(this.configuration.Shortcut)}");
         ImGui.TextUnformatted($"Listening: {this.FormatListeningText()}");
         if (this.error is not null)
-            ImGui.TextColored(ErrorTextColor, this.error);
+            ImGui.TextColored(BazookaLensTheme.ErrorText, this.error);
 
         ImGui.PopTextWrapPos();
         ImGui.Spacing();

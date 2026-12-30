@@ -3,22 +3,143 @@ using System.Globalization;
 using System.Numerics;
 using BazookaLens.Capture;
 using BazookaLens.UI;
+using BazookaLens.UI.Theme;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Windowing;
 
 namespace BazookaLens.Windows;
 
+internal static class DualStrokeGuideRenderer
+{
+    private const float ShadowThicknessLogical = 3f;
+    private const float CoreThicknessLogical = 1.25f;
+    private const int CircleSegments = 96;
+
+    public static void DrawGuides(
+        ImDrawListPtr drawList,
+        Vector2 rectMin,
+        Vector2 rectMax,
+        Configuration configuration,
+        float uiScale)
+    {
+        var width = rectMax.X - rectMin.X;
+        var height = rectMax.Y - rectMin.Y;
+        if (width <= 0f || height <= 0f)
+            return;
+
+        var layout = GuideLayout.Create(
+            configuration.GuideMode,
+            configuration.GridColumns,
+            configuration.GridRows,
+            configuration.GoldenSpiralOrientation);
+        if (layout.IsEmpty)
+            return;
+
+        var opacity = Math.Clamp(configuration.GuideOpacity, 0f, 1f);
+        if (opacity <= 0.001f)
+            return;
+
+        var shadowColor = ImGui.GetColorU32(BazookaLensTheme.ScaleAlpha(BazookaLensTheme.GuideShadow, opacity));
+        var coreColor = ImGui.GetColorU32(BazookaLensTheme.ColorFromRgba(configuration.GuideColorRgba, opacity));
+        var shadowThickness = MathF.Max(1f, BazookaLensTheme.Scaled(ShadowThicknessLogical, uiScale));
+        var coreThickness = MathF.Max(1f, BazookaLensTheme.Scaled(CoreThicknessLogical, uiScale));
+
+        drawList.PushClipRect(rectMin, rectMax, true);
+        DrawPass(drawList, rectMin, rectMax, width, height, layout, shadowColor, shadowThickness);
+        DrawPass(drawList, rectMin, rectMax, width, height, layout, coreColor, coreThickness);
+        drawList.PopClipRect();
+    }
+
+    private static void DrawPass(
+        ImDrawListPtr drawList,
+        Vector2 rectMin,
+        Vector2 rectMax,
+        float width,
+        float height,
+        GuideLayout layout,
+        uint color,
+        float thickness)
+    {
+        foreach (var line in layout.Lines)
+        {
+            if (line.Orientation == GuideLineOrientation.Vertical)
+            {
+                var x = rectMin.X + (width * line.NormalizedPosition);
+                drawList.AddLine(new Vector2(x, rectMin.Y), new Vector2(x, rectMax.Y), color, thickness);
+            }
+            else
+            {
+                var y = rectMin.Y + (height * line.NormalizedPosition);
+                drawList.AddLine(new Vector2(rectMin.X, y), new Vector2(rectMax.X, y), color, thickness);
+            }
+        }
+
+        foreach (var segment in layout.Segments)
+        {
+            var start = new Vector2(
+                rectMin.X + (width * segment.Start.X),
+                rectMin.Y + (height * segment.Start.Y));
+            var end = new Vector2(
+                rectMin.X + (width * segment.End.X),
+                rectMin.Y + (height * segment.End.Y));
+            drawList.AddLine(start, end, color, thickness);
+        }
+
+        foreach (var polyline in layout.Polylines)
+        {
+            var count = polyline.Points.Count;
+            if (count < 2)
+                continue;
+
+            var screenPoints = new Vector2[count];
+            for (var i = 0; i < count; i++)
+            {
+                var p = polyline.Points[i];
+                screenPoints[i] = new Vector2(
+                    rectMin.X + (width * p.X),
+                    rectMin.Y + (height * p.Y));
+            }
+
+            drawList.AddPolyline(ref screenPoints[0], count, color, ImDrawFlags.None, thickness);
+        }
+
+        foreach (var circle in layout.Circles)
+        {
+            var center = new Vector2(
+                rectMin.X + (width * circle.Center.X),
+                rectMin.Y + (height * circle.Center.Y));
+            var radius = MathF.Min(width, height) * circle.NormalizedRadius;
+            if (radius > 0.5f)
+                drawList.AddCircle(center, radius, color, CircleSegments, thickness);
+        }
+    }
+}
+
+internal readonly record struct PreviewBadgeStateSnapshot(
+    bool RegionEnabled,
+    CaptureRegion? Region,
+    double Scale,
+    GuideMode GuideMode,
+    int GridRows,
+    int GridColumns,
+    int GoldenSpiralOrientation);
+
 internal sealed class FramingPreviewOverlayWindow : Window, IDisposable
 {
-    private const float PillRounding = 6f;
-    private static readonly Vector2 PillPadding = new(10f, 6f);
-    private static readonly Vector4 PillFillColor = new(12f / 255f, 14f / 255f, 18f / 255f, 0.84f);
-    private static readonly Vector4 PillBorderColor = new(1f, 1f, 1f, 0.18f);
-    private static readonly Vector4 PillTextColor = new(0.96f, 0.97f, 0.99f, 1f);
+    public const double BadgeIdleHoldSeconds = 2.0;
+    public const double BadgeFadeDurationSeconds = 0.6;
+    public const float RegionBadgeIdleAlpha = 0.22f;
+    public const float FullFrameBadgeIdleAlpha = 0.0f;
+
+    private static readonly Vector2 BasePillPadding = new(10f, 6f);
+    private static readonly Vector2 BaseCornerOffset = new(14f, 14f);
 
     private readonly Configuration configuration;
     private readonly OwnUiSuppressionController ownUiSuppressionController;
     private readonly RegionOverlayWindow regionOverlayWindow;
+
+    private PreviewBadgeStateSnapshot? lastSnapshot;
+    private DateTimeOffset lastChangeUtc = DateTimeOffset.UtcNow;
 
     public FramingPreviewOverlayWindow(
         Configuration configuration,
@@ -56,6 +177,12 @@ internal sealed class FramingPreviewOverlayWindow : Window, IDisposable
     {
     }
 
+    public override void OnOpen()
+    {
+        this.lastSnapshot = null;
+        this.lastChangeUtc = DateTimeOffset.UtcNow;
+    }
+
     public override bool DrawConditions()
     {
         return !this.ownUiSuppressionController.IsSuppressed && !this.regionOverlayWindow.IsOpen;
@@ -76,7 +203,21 @@ internal sealed class FramingPreviewOverlayWindow : Window, IDisposable
         var viewportWidth = Math.Max(1, (int)viewportSize.X);
         var viewportHeight = Math.Max(1, (int)viewportSize.Y);
         var drawList = ImGui.GetWindowDrawList();
-        var guideColor = ImGui.GetColorU32(new Vector4(1f, 1f, 1f, 0.42f));
+        var uiScale = BazookaLensTheme.UiScale;
+        var now = DateTimeOffset.UtcNow;
+
+        var currentSnapshot = this.CaptureBadgeSnapshot();
+        if (this.lastSnapshot is null || this.lastSnapshot.Value != currentSnapshot)
+        {
+            this.lastSnapshot = currentSnapshot;
+            this.lastChangeUtc = now;
+        }
+
+        var elapsedSeconds = Math.Max(0.0, (now - this.lastChangeUtc).TotalSeconds);
+        var reducedMotion = PluginServices.PluginInterface?.UiBuilder.ShouldUseReducedMotion ?? false;
+        var pillPadding = BazookaLensTheme.Scaled(BasePillPadding, uiScale);
+        var pillRounding = BazookaLensTheme.Scaled(BazookaLensTheme.PillRounding, uiScale);
+        var labelMargin = BazookaLensTheme.Scaled(8f, uiScale);
 
         if (this.configuration.RegionEnabled && this.configuration.Region is { } rawRegion)
         {
@@ -85,74 +226,94 @@ internal sealed class FramingPreviewOverlayWindow : Window, IDisposable
             var rectMax = rectMin + new Vector2(clamped.Width, clamped.Height);
             var viewportMax = viewportPos + viewportSize;
 
-            var veil = ImGui.GetColorU32(new Vector4(0f, 0f, 0f, 0.30f));
-            var border = ImGui.GetColorU32(new Vector4(0.1f, 0.8f, 1f, 0.85f));
+            var veilOpacity = Math.Clamp(this.configuration.PreviewVeilOpacity, 0f, 1f);
+            if (veilOpacity > 0.001f)
+            {
+                var veil = ImGui.GetColorU32(new Vector4(0f, 0f, 0f, veilOpacity));
+                drawList.AddRectFilled(viewportPos, new Vector2(viewportMax.X, rectMin.Y), veil);
+                drawList.AddRectFilled(new Vector2(viewportPos.X, rectMax.Y), viewportMax, veil);
+                drawList.AddRectFilled(new Vector2(viewportPos.X, rectMin.Y), new Vector2(rectMin.X, rectMax.Y), veil);
+                drawList.AddRectFilled(new Vector2(rectMax.X, rectMin.Y), new Vector2(viewportMax.X, rectMax.Y), veil);
+            }
 
-            drawList.AddRectFilled(viewportPos, new Vector2(viewportMax.X, rectMin.Y), veil);
-            drawList.AddRectFilled(new Vector2(viewportPos.X, rectMax.Y), viewportMax, veil);
-            drawList.AddRectFilled(new Vector2(viewportPos.X, rectMin.Y), new Vector2(rectMin.X, rectMax.Y), veil);
-            drawList.AddRectFilled(new Vector2(rectMax.X, rectMin.Y), new Vector2(viewportMax.X, rectMax.Y), veil);
-            drawList.AddRect(rectMin, rectMax, border, 0f, ImDrawFlags.None, 2f);
+            var border = ImGui.GetColorU32(BazookaLensTheme.FrameBorderPreview);
+            var borderThickness = MathF.Max(1.5f, BazookaLensTheme.Scaled(2f, uiScale));
+            drawList.AddRect(rectMin, rectMax, border, 0f, ImDrawFlags.None, borderThickness);
 
-            this.DrawGuides(drawList, rectMin, rectMax, guideColor);
+            DualStrokeGuideRenderer.DrawGuides(drawList, rectMin, rectMax, this.configuration, uiScale);
 
-            var scale = CaptureScalePolicy.Normalize(this.configuration.Scale);
-            var scaled = scale > 0 ? clamped.Scale(scale) : clamped;
-            var scaleText = scale.ToString("0.00", CultureInfo.InvariantCulture);
-            var badgeText = $"Preview \u00B7 {clamped.Width}\u00D7{clamped.Height} \u2192 {scaled.Width}\u00D7{scaled.Height} @ {scaleText}x";
-            var badgeSize = ImGui.CalcTextSize(badgeText) + (PillPadding * 2f);
-            var regionRect = UiScreenRect.FromMinMax(rectMin, rectMax);
-            var viewportRect = UiScreenRect.FromPositionAndSize(viewportPos, viewportSize);
-            var badgePos = clamped.Width >= badgeSize.X + 16f && clamped.Height >= badgeSize.Y + 16f
-                ? rectMin + new Vector2(8f, 8f)
-                : RegionOverlayInput.ComputeLabelPosition(regionRect, viewportRect, badgeSize);
+            var badgeAlpha = ComputeBadgeAlpha(elapsedSeconds, isFullFrameMode: false, reducedMotion);
+            if (badgeAlpha > 0.005f)
+            {
+                var scale = CaptureScalePolicy.Normalize(this.configuration.Scale);
+                var scaled = scale > 0 ? clamped.Scale(scale) : clamped;
+                var scaleText = scale.ToString("0.00", CultureInfo.InvariantCulture);
+                var badgeText = $"Preview \u00B7 {clamped.Width}\u00D7{clamped.Height} \u2192 {scaled.Width}\u00D7{scaled.Height} @ {scaleText}x";
+                var badgeSize = ImGui.CalcTextSize(badgeText) + (pillPadding * 2f);
+                var regionRect = UiScreenRect.FromMinMax(rectMin, rectMax);
+                var viewportRect = UiScreenRect.FromPositionAndSize(viewportPos, viewportSize);
+                var badgePos = RegionOverlayInput.ComputeLabelPosition(regionRect, viewportRect, badgeSize, labelMargin);
 
-            DrawDarkPill(drawList, badgePos, badgeSize, badgeText);
+                DrawDarkPill(drawList, badgePos, badgeSize, pillPadding, pillRounding, badgeText, badgeAlpha);
+            }
+
             return;
         }
 
-        this.DrawGuides(drawList, viewportPos, viewportPos + viewportSize, guideColor);
+        DualStrokeGuideRenderer.DrawGuides(drawList, viewportPos, viewportPos + viewportSize, this.configuration, uiScale);
 
-        if (this.configuration.GuideMode == GuideMode.None)
+        var fullFrameBadgeAlpha = ComputeBadgeAlpha(elapsedSeconds, isFullFrameMode: true, reducedMotion);
+        if (fullFrameBadgeAlpha > 0.005f)
         {
-            const string pillText = "Framing Preview: Full Frame (Guides: None)";
-            var pillSize = ImGui.CalcTextSize(pillText) + (PillPadding * 2f);
-            DrawDarkPill(drawList, viewportPos + new Vector2(14f, 14f), pillSize, pillText);
+            var pillText = this.configuration.GuideMode == GuideMode.None
+                ? "Framing Preview \u00B7 Full Frame (Guides: None)"
+                : "Framing Preview \u00B7 Full Frame";
+            var pillSize = ImGui.CalcTextSize(pillText) + (pillPadding * 2f);
+            var cornerPos = viewportPos + BazookaLensTheme.Scaled(BaseCornerOffset, uiScale);
+            DrawDarkPill(drawList, cornerPos, pillSize, pillPadding, pillRounding, pillText, fullFrameBadgeAlpha);
         }
     }
 
-    private void DrawGuides(ImDrawListPtr drawList, Vector2 rectMin, Vector2 rectMax, uint color)
+    internal static float ComputeBadgeAlpha(double elapsedSeconds, bool isFullFrameMode, bool reducedMotion = false)
     {
-        var layout = GuideLayout.Create(
+        if (elapsedSeconds <= BadgeIdleHoldSeconds)
+            return 1f;
+
+        var targetAlpha = isFullFrameMode ? FullFrameBadgeIdleAlpha : RegionBadgeIdleAlpha;
+        if (reducedMotion || BadgeFadeDurationSeconds <= 0.0)
+            return targetAlpha;
+
+        var progress = (float)Math.Clamp((elapsedSeconds - BadgeIdleHoldSeconds) / BadgeFadeDurationSeconds, 0.0, 1.0);
+        return 1f + ((targetAlpha - 1f) * progress);
+    }
+
+    private PreviewBadgeStateSnapshot CaptureBadgeSnapshot()
+    {
+        return new PreviewBadgeStateSnapshot(
+            this.configuration.RegionEnabled,
+            this.configuration.Region,
+            this.configuration.Scale,
             this.configuration.GuideMode,
+            this.configuration.GridRows,
             this.configuration.GridColumns,
-            this.configuration.GridRows);
-
-        if (layout.Lines.Count == 0)
-            return;
-
-        drawList.PushClipRect(rectMin, rectMax, true);
-        foreach (var line in layout.Lines)
-        {
-            if (line.Orientation == GuideLineOrientation.Vertical)
-            {
-                var x = rectMin.X + ((rectMax.X - rectMin.X) * line.NormalizedPosition);
-                drawList.AddLine(new Vector2(x, rectMin.Y), new Vector2(x, rectMax.Y), color);
-            }
-            else
-            {
-                var y = rectMin.Y + ((rectMax.Y - rectMin.Y) * line.NormalizedPosition);
-                drawList.AddLine(new Vector2(rectMin.X, y), new Vector2(rectMax.X, y), color);
-            }
-        }
-
-        drawList.PopClipRect();
+            this.configuration.GoldenSpiralOrientation);
     }
 
-    private static void DrawDarkPill(ImDrawListPtr drawList, Vector2 position, Vector2 size, string text)
+    private static void DrawDarkPill(
+        ImDrawListPtr drawList,
+        Vector2 position,
+        Vector2 size,
+        Vector2 padding,
+        float rounding,
+        string text,
+        float alphaMultiplier)
     {
-        drawList.AddRectFilled(position, position + size, ImGui.GetColorU32(PillFillColor), PillRounding);
-        drawList.AddRect(position, position + size, ImGui.GetColorU32(PillBorderColor), PillRounding, ImDrawFlags.None, 1f);
-        drawList.AddText(position + PillPadding, ImGui.GetColorU32(PillTextColor), text);
+        var fill = ImGui.GetColorU32(BazookaLensTheme.ScaleAlpha(BazookaLensTheme.PillFill, alphaMultiplier));
+        var border = ImGui.GetColorU32(BazookaLensTheme.ScaleAlpha(BazookaLensTheme.PillBorder, alphaMultiplier));
+        var textColor = ImGui.GetColorU32(BazookaLensTheme.ScaleAlpha(BazookaLensTheme.PrimaryText, alphaMultiplier));
+
+        drawList.AddRectFilled(position, position + size, fill, rounding);
+        drawList.AddRect(position, position + size, border, rounding, ImDrawFlags.None, 1f);
+        drawList.AddText(position + padding, textColor, text);
     }
 }
