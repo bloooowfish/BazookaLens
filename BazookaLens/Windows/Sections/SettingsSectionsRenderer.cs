@@ -226,12 +226,12 @@ internal static class SettingsSectionsRenderer
             Loc.T("settings.language.ko"),
         };
 
+        var rowScreenY = ImGui.GetCursorScreenPos().Y;
         ImGui.AlignTextToFramePadding();
         ImGui.TextColored(BazookaLensTheme.MutedText, Loc.T("settings.language"));
 
         var comboWidth = BazookaLensTheme.Scaled(LogicalComboWidth, uiScale);
         var comboScreenX = cardInnerRight - comboWidth;
-        var rowScreenY = ImGui.GetItemRectMin().Y;
         if (comboScreenX > ImGui.GetItemRectMax().X + ImGui.GetStyle().ItemSpacing.X)
             ImGui.SetCursorScreenPos(new Vector2(comboScreenX, rowScreenY));
         else
@@ -262,6 +262,7 @@ internal static class SettingsSectionsRenderer
         ShortcutCaptureOverlayWindow shortcutOverlayWindow,
         float cardInnerRight)
     {
+        var rowScreenY = ImGui.GetCursorScreenPos().Y;
         ImGui.AlignTextToFramePadding();
         ImGui.TextColored(BazookaLensTheme.MutedText, Loc.T("settings.shortcut"));
         ImGui.SameLine();
@@ -273,7 +274,6 @@ internal static class SettingsSectionsRenderer
         var setWidth = ImGui.CalcTextSize(setText).X + (style.FramePadding.X * 2f);
         var clearWidth = ImGui.CalcTextSize(clearText).X + (style.FramePadding.X * 2f);
         var rightButtonsWidth = setWidth + clearWidth + style.ItemSpacing.X;
-        var rowScreenY = ImGui.GetItemRectMin().Y;
         var itemRightScreenX = ImGui.GetItemRectMax().X;
         var targetX = cardInnerRight - rightButtonsWidth;
 

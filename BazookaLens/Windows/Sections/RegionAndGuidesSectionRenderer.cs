@@ -465,23 +465,35 @@ internal static class RegionAndGuidesSectionRenderer
         float uiScale,
         ref bool textInputActive)
     {
-        var spacingX = ImGui.GetStyle().ItemSpacing.X;
+        var style = ImGui.GetStyle();
+        var spacingX = style.ItemSpacing.X;
         var usableWidth = MathF.Max(120f, cardInnerWidth - (spacingX * 2f));
         var guideWidth = MathF.Floor(usableWidth * 0.48f);
         var waitWidth = MathF.Floor(usableWidth * 0.26f);
         var timerWidth = MathF.Max(BazookaLensTheme.Scaled(52f, uiScale), usableWidth - guideWidth - waitWidth);
 
-        // Compact labeled 3-column layout so all three dropdowns are immediately clear.
-        ImGui.BeginGroup();
+        var startPos = ImGui.GetCursorScreenPos();
+        var col0X = startPos.X;
+        var col1X = col0X + guideWidth + spacingX;
+        var col2X = col1X + waitWidth + spacingX;
+        var labelY = startPos.Y;
+        var comboY = labelY + ImGui.GetTextLineHeight() + BazookaLensTheme.Scaled(3f, uiScale);
+
+        // Row 1: Labels on an identical Y baseline (avoids ImGui BeginGroup+SameLine FramePadding offset).
+        ImGui.SetCursorScreenPos(new Vector2(col0X, labelY));
         ImGui.TextColored(BazookaLensTheme.MutedText, Loc.T("main.guide"));
+        ImGui.SetCursorScreenPos(new Vector2(col1X, labelY));
+        ImGui.TextColored(BazookaLensTheme.MutedText, Loc.T("main.wait"));
+        ImGui.SetCursorScreenPos(new Vector2(col2X, labelY));
+        ImGui.TextColored(BazookaLensTheme.MutedText, Loc.T("main.timer"));
+
+        // Row 2: All three dropdowns on an identical Y coordinate aligned to their column X.
+        ImGui.SetCursorScreenPos(new Vector2(col0X, comboY));
         DrawGuideModeCombo("##MainGuideMode", configuration, guideWidth);
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip(Loc.T("frame.guide_tooltip"));
-        ImGui.EndGroup();
 
-        ImGui.SameLine();
-        ImGui.BeginGroup();
-        ImGui.TextColored(BazookaLensTheme.MutedText, Loc.T("main.wait"));
+        ImGui.SetCursorScreenPos(new Vector2(col1X, comboY));
         var waitIndex = Array.IndexOf(WaitPolicies, configuration.WaitPolicy);
         if (waitIndex < 0)
             waitIndex = 1;
@@ -495,11 +507,8 @@ internal static class RegionAndGuidesSectionRenderer
 
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip(Loc.T("frame.wait_tooltip"));
-        ImGui.EndGroup();
 
-        ImGui.SameLine();
-        ImGui.BeginGroup();
-        ImGui.TextColored(BazookaLensTheme.MutedText, Loc.T("main.timer"));
+        ImGui.SetCursorScreenPos(new Vector2(col2X, comboY));
         var snappedTimer = CountdownController.SnapSeconds(configuration.CountdownSeconds);
         var timerIndex = Array.IndexOf(CountdownController.Presets, snappedTimer);
         if (timerIndex < 0)
@@ -514,7 +523,6 @@ internal static class RegionAndGuidesSectionRenderer
 
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip(Loc.T("frame.timer_tooltip"));
-        ImGui.EndGroup();
 
         if (configuration.GuideMode == GuideMode.GoldenSpiral)
         {
