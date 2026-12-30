@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Numerics;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -132,6 +133,24 @@ internal sealed class ViewportCaptureService
         return texture;
     }
 
+    /// <summary>
+    /// Creates explicit full-texture readback arguments for <c>GetRawImageAsync</c>.
+    /// Never pass <c>default(TextureModificationArgs)</c>: Dalamud's <c>IsCompleteSourceCopy</c>
+    /// checks <c>Uv1 == Vector2.One</c> instead of <c>Uv1Effective</c>, so <c>default</c>
+    /// (which leaves <c>Uv1 = Vector2.Zero</c>) falls back to alpha-blended <c>SimpleDrawer.Draw</c>
+    /// over a black render target and wipes out <c>A = 0</c> FFXIV backbuffer pixels.
+    /// </summary>
+    internal static TextureModificationArgs CreateDirectReadbackArgs()
+        => new()
+        {
+            MakeOpaque = false,
+            DxgiFormat = 0,
+            NewWidth = 0,
+            NewHeight = 0,
+            Uv0 = Vector2.Zero,
+            Uv1 = Vector2.One,
+        };
+
     public async Task<RawImageFrame> ReadbackRawFrameAsync(
         IDalamudTextureWrap texture,
         CancellationToken cancellationToken = default)
@@ -140,7 +159,7 @@ internal sealed class ViewportCaptureService
         cancellationToken.ThrowIfCancellationRequested();
 
         var (spec, bytes) = await PluginServices.TextureReadbackProvider
-            .GetRawImageAsync(texture, default, leaveWrapOpen: true, cancellationToken: cancellationToken)
+            .GetRawImageAsync(texture, CreateDirectReadbackArgs(), leaveWrapOpen: true, cancellationToken: cancellationToken)
             .ConfigureAwait(false);
 
         return new RawImageFrame(spec.Width, spec.Height, spec.Pitch, spec.DxgiFormat, bytes);

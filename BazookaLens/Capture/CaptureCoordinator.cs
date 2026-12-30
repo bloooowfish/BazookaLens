@@ -212,8 +212,7 @@ internal sealed class CaptureCoordinator
                                 target,
                                 settleTicks,
                                 stableTicks,
-                                acquireToken,
-                                ScaledCaptureTimingPolicy.MinimumResizeSettleDuration).ConfigureAwait(false);
+                                acquireToken).ConfigureAwait(false);
                             if (!settled.Ready)
                                 throw new InvalidOperationException($"Capture resolution did not settle: {settled.State.ToSummary()}. No image was saved.");
                         }
@@ -271,6 +270,7 @@ internal sealed class CaptureCoordinator
                                 onPresetPathChanged: p => this.progressState?.SetPresetName(p),
                                 waitPolicy: originalOptions.WaitPolicy,
                                 capturePreEffectsRaw: originalOptions.SaveRawCopy);
+                            var fellBackFromReShadeDisabled = false;
                             try
                             {
                                 usedPostEffects = true;
@@ -301,9 +301,24 @@ internal sealed class CaptureCoordinator
                             catch (ReShadeEffectsDisabledException)
                             {
                                 usedPostEffects = false;
+                                fellBackFromReShadeDisabled = true;
                                 PluginServices.Log.Information("Capture operation {OperationId} uses viewport because ReShade effects are disabled globally.", operationId);
                             }
                             finally { this.reShadeEventBridge.CancelPostEffectsCapture(request); }
+
+                            if (fellBackFromReShadeDisabled
+                                && scaled
+                                && ScaledCaptureTimingPolicy.ReShadePresentationSettleTicks < ScaledCaptureTimingPolicy.PresentationSettleTicks)
+                            {
+                                this.progressState?.SetStage(CaptureProgressStage.ResizingTarget, $"Settling {target.Width}x{target.Height}...");
+                                var fallbackSettled = await ResizeProbeService.WaitForPresentationTargetSettleAsync(
+                                    target,
+                                    ScaledCaptureTimingPolicy.PresentationSettleTicks,
+                                    ScaledCaptureTimingPolicy.PresentationStableTicks,
+                                    acquireToken).ConfigureAwait(false);
+                                if (!fallbackSettled.Ready)
+                                    throw new InvalidOperationException($"Capture resolution did not settle: {fallbackSettled.State.ToSummary()}. No image was saved.");
+                            }
                         }
                         if (originalOptions.ExtraWaitFrames > 0)
                             await PluginServices.Framework.DelayTicks(originalOptions.ExtraWaitFrames, acquireToken).ConfigureAwait(false);

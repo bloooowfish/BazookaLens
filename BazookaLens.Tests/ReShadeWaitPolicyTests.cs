@@ -15,15 +15,15 @@ public sealed class ReShadeWaitPolicyTests
     [InlineData("Fast", true, true, true, 3)]
     [InlineData("Auto", true, true, true, 3)]
     [InlineData("Long", true, true, true, 10)]
-    [InlineData("Fast", true, true, false, 5)]
-    [InlineData("Auto", true, true, false, 15)]
+    [InlineData("Fast", true, true, false, 15)]
+    [InlineData("Auto", true, true, false, 30)]
     [InlineData("Long", true, true, false, 60)]
     [InlineData("Fast", true, false, true, 10)]
     [InlineData("Auto", true, false, true, 15)]
     [InlineData("Long", true, false, true, 60)]
     [InlineData("Fast", true, false, false, 30)]
-    [InlineData("Auto", true, false, false, 60)]
-    [InlineData("Long", true, false, false, 180)]
+    [InlineData("Auto", true, false, false, 120)]
+    [InlineData("Long", true, false, false, 240)]
     public void ComputeNonDofWarmupFramesMatchesSpecTable(
         string policyName,
         bool runtimeSupported,
@@ -50,7 +50,7 @@ public sealed class ReShadeWaitPolicyTests
             allTechniquesStateless: false,
             unchangedResolution: false);
 
-        Assert.Equal(60, frames);
+        Assert.Equal(120, frames);
     }
 
     [Theory]
@@ -122,15 +122,14 @@ public sealed class ReShadeWaitPolicyTests
     }
 
     [Fact]
-    public void ScaledCaptureTimingPolicyRestoresSettleFloorForReShadeAndViewportCaptures()
+    public void ScaledCaptureTimingPolicyUsesShortSettleTicksForReShadeAndPreservesViewportSettleTicks()
     {
         Assert.Equal(120, ScaledCaptureTimingPolicy.PresentationSettleTicks);
         Assert.Equal(5, ScaledCaptureTimingPolicy.PresentationStableTicks);
-        Assert.Equal(120, ScaledCaptureTimingPolicy.ReShadePresentationSettleTicks);
+        Assert.Equal(0, ScaledCaptureTimingPolicy.ReShadePresentationSettleTicks);
         Assert.Equal(5, ScaledCaptureTimingPolicy.ReShadePresentationStableTicks);
-        Assert.Equal(TimeSpan.FromMilliseconds(1500), ScaledCaptureTimingPolicy.MinimumResizeSettleDuration);
 
-        Assert.Equal((120, 5), ScaledCaptureTimingPolicy.GetSettleTicks(useReShadePostEffects: true));
+        Assert.Equal((0, 5), ScaledCaptureTimingPolicy.GetSettleTicks(useReShadePostEffects: true));
         Assert.Equal((120, 5), ScaledCaptureTimingPolicy.GetSettleTicks(useReShadePostEffects: false));
     }
 
