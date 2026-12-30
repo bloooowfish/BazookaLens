@@ -181,7 +181,10 @@ public sealed class Plugin : IDalamudPlugin
         this.regionOverlayWindow = new RegionOverlayWindow(
             this.configuration,
             this.ownUiSuppressionController,
-            () => this.captureUiState.IsTextInputActive);
+            () => this.captureUiState.IsTextInputActive,
+            this.IsPointerOverMiniBar);
+        this.regionOverlayWindow.EditorOpened += this.OnRegionOverlayOpened;
+        this.regionOverlayWindow.EditorClosed += this.OnRegionOverlayClosed;
         this.framingPreviewOverlayWindow = new FramingPreviewOverlayWindow(
             this.configuration,
             this.ownUiSuppressionController,
@@ -247,7 +250,9 @@ public sealed class Plugin : IDalamudPlugin
             countdownController: this.countdownController,
             onCancelCountdown: this.CancelCurrentCaptureOrCountdown,
             thumbnailProvider: this.TryGetThumbnailForUi,
-            openLoupeForEntry: this.OpenLoupeForEntry);
+            openLoupeForEntry: this.OpenLoupeForEntry,
+            regionOverlayWindow: this.regionOverlayWindow,
+            onOpenRegionEditor: this.OpenRegionEditorFromMiniBar);
         this.mainWindow = new BazookaLensWindow(
             this.configuration,
             this.RunGuiCaptureAsync,
@@ -346,6 +351,32 @@ public sealed class Plugin : IDalamudPlugin
     private void CancelCurrentCaptureOrCountdown()
     {
         _ = this.captureRequestService.TryCancelCurrentCapture();
+    }
+
+    private void OnRegionOverlayOpened()
+    {
+        this.miniViewfinderWindow.OpenForRegionEdit();
+    }
+
+    private void OnRegionOverlayClosed()
+    {
+        this.miniViewfinderWindow.NotifyRegionEditClosed();
+    }
+
+    private void OpenRegionEditorFromMiniBar()
+    {
+        var (vw, vh) = this.GetCachedViewportSize();
+        BazookaLens.Windows.Sections.RegionAndGuidesSectionRenderer.EnableRegionForEditing(
+            this.configuration,
+            this.captureDraftState,
+            vw,
+            vh);
+        this.regionOverlayWindow.OpenEditor();
+    }
+
+    private bool IsPointerOverMiniBar(Vector2 mousePos)
+    {
+        return this.miniViewfinderWindow?.IsBlockingOverlayAt(mousePos) == true;
     }
 
     private (ImTextureID Handle, Vector2 Size)? TryGetThumbnailForUi(Guid? entryId)
@@ -768,6 +799,8 @@ public sealed class Plugin : IDalamudPlugin
         this.mainWindow.Dispose();
         this.settingsWindow.Dispose();
         this.miniViewfinderWindow.Dispose();
+        this.regionOverlayWindow.EditorOpened -= this.OnRegionOverlayOpened;
+        this.regionOverlayWindow.EditorClosed -= this.OnRegionOverlayClosed;
         this.regionOverlayWindow.Dispose();
         this.framingPreviewOverlayWindow.Dispose();
         this.shortcutCaptureOverlayWindow.Dispose();

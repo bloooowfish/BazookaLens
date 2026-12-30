@@ -118,4 +118,20 @@ public sealed class MiniBarResponsiveLayoutTests
         // Does not re-trigger on same result.
         Assert.Equal(MiniBarDisplayMode.Idle, state.Update(finalResult, isCapturing: false, t0.AddSeconds(8.0)));
     }
+
+    [Fact]
+    public void MiniViewfinderStatePrioritizesRegionEditAndReturnsToIdleWhenClosed()
+    {
+        var state = new MiniViewfinderState();
+        var t0 = new DateTimeOffset(2026, 12, 31, 0, 0, 0, TimeSpan.Zero);
+        var result = new CaptureResult("shot.png", new CaptureRecovery(false, []), "Viewport", 1920, 1080, QueuedForSave: false);
+
+        // Entering Completed first, then RegionEdit must clear Completed and prioritize RegionEdit even over Countdown/Capturing.
+        Assert.Equal(MiniBarDisplayMode.Completed, state.Update(result, isCapturing: false, isCountdownActive: false, isRegionEditing: false, t0));
+        Assert.Equal(MiniBarDisplayMode.RegionEdit, state.Update(result, isCapturing: true, isCountdownActive: true, isRegionEditing: true, t0.AddSeconds(1)));
+        Assert.Null(state.CompletedResult);
+
+        // Closing RegionEdit returns cleanly to Idle without re-flashing the prior completed result.
+        Assert.Equal(MiniBarDisplayMode.Idle, state.Update(result, isCapturing: false, isCountdownActive: false, isRegionEditing: false, t0.AddSeconds(2)));
+    }
 }

@@ -7,6 +7,7 @@ namespace BazookaLens.UI;
 internal enum MiniBarDisplayMode
 {
     Idle,
+    RegionEdit,
     Countdown,
     Completed,
 }
@@ -49,6 +50,24 @@ internal sealed class MiniViewfinderState
         bool isCountdownActive,
         DateTimeOffset nowUtc)
     {
+        return this.Update(latestResult, isCapturing, isCountdownActive, isRegionEditing: false, nowUtc);
+    }
+
+    public MiniBarDisplayMode Update(
+        CaptureResult? latestResult,
+        bool isCapturing,
+        bool isCountdownActive,
+        bool isRegionEditing,
+        DateTimeOffset nowUtc)
+    {
+        if (isRegionEditing)
+        {
+            this.DisplayMode = MiniBarDisplayMode.RegionEdit;
+            this.CompletedResult = null;
+            this.completedUntilUtc = null;
+            return this.DisplayMode;
+        }
+
         if (isCountdownActive)
         {
             this.DisplayMode = MiniBarDisplayMode.Countdown;
@@ -81,7 +100,7 @@ internal sealed class MiniViewfinderState
             this.CompletedResult = null;
             this.completedUntilUtc = null;
         }
-        else if (this.DisplayMode == MiniBarDisplayMode.Countdown)
+        else if (this.DisplayMode is MiniBarDisplayMode.Countdown or MiniBarDisplayMode.RegionEdit)
         {
             this.DisplayMode = MiniBarDisplayMode.Idle;
         }

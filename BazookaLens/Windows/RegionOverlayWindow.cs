@@ -29,20 +29,16 @@ internal sealed class RegionOverlayWindow : Window, IDisposable
     private const float AnchorCueBorderThicknessLogical = 1f;
     private const float EdgeTickLengthLogical = 28f;
     private const float EdgeTickThicknessLogical = 3f;
-    private const float MinToolbarContentWidthLogical = 216f;
-    private const float FlipButtonMinWidthLogical = 48f;
     private const int CenterGripCircleSegments = 32;
     private const int NudgeStepPixels = 1;
     private const int FastNudgeStepPixels = 10;
 
     private static readonly Vector2 HudPillPaddingLogical = new(10f, 6f);
-    private static readonly Vector2 ToolbarPaddingLogical = new(10f, 8f);
-    private static readonly Vector2 ToolbarFramePaddingLogical = new(7f, 4f);
-    private static readonly Vector2 ToolbarItemSpacingLogical = new(6f, 6f);
 
     private readonly Configuration configuration;
     private readonly OwnUiSuppressionController ownUiSuppressionController;
     private readonly Func<bool>? isExternalTextInputActive;
+    private readonly Func<Vector2, bool>? isPointerBlockedByUi;
     private readonly RegionUndoStack undoStack = new();
 
     private CaptureRegion? initialRegionSnapshot;
@@ -52,13 +48,13 @@ internal sealed class RegionOverlayWindow : Window, IDisposable
     private Vector2 dragStartMousePos;
     private int? activeSnapGuideX;
     private int? activeSnapGuideY;
-    private bool isAspectPopupOpen;
     private OverlayFrameContext? currentFrame;
 
     public RegionOverlayWindow(
         Configuration configuration,
         OwnUiSuppressionController ownUiSuppressionController,
-        Func<bool>? isExternalTextInputActive = null)
+        Func<bool>? isExternalTextInputActive = null,
+        Func<Vector2, bool>? isPointerBlockedByUi = null)
         : base(
             "Bazooka Lens Region Overlay###BazookaLensRegionOverlay",
             BaseWindowFlags,
@@ -67,6 +63,7 @@ internal sealed class RegionOverlayWindow : Window, IDisposable
         this.configuration = configuration;
         this.ownUiSuppressionController = ownUiSuppressionController;
         this.isExternalTextInputActive = isExternalTextInputActive;
+        this.isPointerBlockedByUi = isPointerBlockedByUi;
         this.ShowCloseButton = false;
         this.RespectCloseHotkey = false;
         this.AllowClickthrough = false;
@@ -75,7 +72,15 @@ internal sealed class RegionOverlayWindow : Window, IDisposable
         this.DisableWindowSounds = true;
     }
 
+    public event Action? EditorOpened;
+
+    public event Action? EditorClosed;
+
     public bool IsSuppressed => this.ownUiSuppressionController.IsSuppressed;
+
+    public bool IsDraggingHandle => this.activeHandle is not null;
+
+    public bool CanUndo => this.undoStack.CanUndo;
 
     public void Dispose()
     {
@@ -91,6 +96,7 @@ internal sealed class RegionOverlayWindow : Window, IDisposable
         PluginServices.Log?.Debug(
             "Region overlay opened: Region={Region}",
             this.configuration.Region?.ToString() ?? "<none>");
+        this.EditorOpened?.Invoke();
     }
 
     public void CloseEditor()
@@ -119,6 +125,8 @@ internal sealed class RegionOverlayWindow : Window, IDisposable
             wasOpen,
             this.configuration.Region?.ToString() ?? "<none>",
             this.configuration.RegionEnabled);
+        if (wasOpen)
+            this.EditorClosed?.Invoke();
     }
 
     private void CloseEditor(string reason)
@@ -133,6 +141,8 @@ internal sealed class RegionOverlayWindow : Window, IDisposable
             reason,
             wasOpen,
             this.configuration.Region?.ToString() ?? "<none>");
+        if (wasOpen)
+            this.EditorClosed?.Invoke();
     }
 
     private void ResetTransientState()
@@ -141,7 +151,6 @@ internal sealed class RegionOverlayWindow : Window, IDisposable
         this.dragStartState = null;
         this.activeSnapGuideX = null;
         this.activeSnapGuideY = null;
-        this.isAspectPopupOpen = false;
         this.currentFrame = null;
         this.Flags = BaseWindowFlags;
     }
@@ -181,22 +190,17 @@ internal sealed class RegionOverlayWindow : Window, IDisposable
         var edgeThickness = BazookaLensTheme.Scaled(RegionOverlayInput.DefaultEdgeThickness, uiScale);
         var centerHandleSize = BazookaLensTheme.Scaled(RegionOverlayInput.DefaultCenterHandleSize, uiScale);
 
-        var isToolbarVisible = this.activeHandle is null;
-        var toolbarLayout = this.ComputeToolbarLayout(regionRect, viewportRect, clamped, uiScale);
         var mousePos = ImGui.GetMousePos();
-        var isMouseOverToolbar = isToolbarVisible && toolbarLayout.Placement.Rect.Contains(mousePos);
+        var pointerBlocked = this.activeHandle is null && (this.isPointerBlockedByUi?.Invoke(mousePos) == true);
 
-        var hoveredHandle = this.activeHandle is null && !this.isAspectPopupOpen && !isMouseOverToolbar
+        var hoveredHandle = this.activeHandle is null && !pointerBlocked
             ? RegionOverlayInput.ResolveHandle(mousePos, regionRect, anchorSize, anchorInset, edgeThickness, centerHandleSize)
             : null;
 
         var shouldCaptureMouse = RegionOverlayInput.ShouldCaptureMouse(
             hasActiveHandle: this.activeHandle is not null,
-            isPopupOpen: this.isAspectPopupOpen,
-            isToolbarVisible: isToolbarVisible,
-            toolbarRect: toolbarLayout.Placement.Rect,
             hoveredHandle: hoveredHandle,
-            mousePos: mousePos);
+            isPointerBlockedByUi: pointerBlocked);
 
         this.Flags = shouldCaptureMouse
             ? BaseWindowFlags
@@ -217,9 +221,7 @@ internal sealed class RegionOverlayWindow : Window, IDisposable
             anchorInset,
             edgeThickness,
             centerHandleSize,
-            toolbarLayout,
-            isToolbarVisible,
-            isMouseOverToolbar,
+            pointerBlocked,
             hoveredHandle,
             shouldCaptureMouse);
     }
@@ -241,7 +243,7 @@ internal sealed class RegionOverlayWindow : Window, IDisposable
             ImGui.SetCursorScreenPos(frame.ViewportPos);
             ImGui.InvisibleButton("##BazookaLensRegionOverlayDragLock", frame.ViewportSize);
         }
-        else if (hoveredHandle is { } hovered && !frame.IsMouseOverToolbar && !this.isAspectPopupOpen)
+        else if (hoveredHandle is { } hovered && !frame.IsPointerBlockedByUi)
         {
             var handleZone = GetHandleZone(
                 frame.RegionRect,
@@ -258,32 +260,13 @@ internal sealed class RegionOverlayWindow : Window, IDisposable
 
         this.DrawOverlay(drawList, frame, currentRegion, hoveredHandle);
 
-        var anyToolbarItemHovered = false;
-        if (frame.IsToolbarVisible)
-        {
-            var closedByToolbar = this.DrawToolbar(
-                drawList,
-                frame,
-                currentRegion,
-                out anyToolbarItemHovered);
-            if (closedByToolbar)
-                return;
-        }
-        else
-        {
-            this.isAspectPopupOpen = false;
-        }
-
-        if (this.activeHandle is null && anyToolbarItemHovered)
-            hoveredHandle = null;
-
         SetCursorForHandle(this.activeHandle ?? hoveredHandle);
         this.UpdateMouseDrag(
             frame.ViewportWidth,
             frame.ViewportHeight,
             frame.ClampedRegion,
             hoveredHandle,
-            toolbarBlocked: frame.IsMouseOverToolbar || anyToolbarItemHovered || this.isAspectPopupOpen);
+            pointerBlocked: frame.IsPointerBlockedByUi);
         this.HandleKeyboardShortcuts(frame.ViewportWidth, frame.ViewportHeight);
     }
 
@@ -354,7 +337,7 @@ internal sealed class RegionOverlayWindow : Window, IDisposable
             uiScale,
             isHighlighted: highlightedHandle == RegionDragHandle.Move);
 
-        // Show compact live dimension HUD pill while dragging (toolbar is auto-hidden during drag).
+        // Show compact live dimension HUD pill while dragging (the stationary edit bar hides during drag).
         if (this.activeHandle is not null)
             this.DrawDragDimensionPill(drawList, frame, region);
     }
@@ -408,267 +391,7 @@ internal sealed class RegionOverlayWindow : Window, IDisposable
         drawList.AddText(labelPos + padding, ImGui.GetColorU32(BazookaLensTheme.PrimaryText), hudText);
     }
 
-    private bool DrawToolbar(
-        ImDrawListPtr drawList,
-        OverlayFrameContext frame,
-        CaptureRegion currentRegion,
-        out bool anyItemHovered)
-    {
-        anyItemHovered = false;
-        var layout = frame.ToolbarLayout;
-        var rect = layout.Placement.Rect;
-        var uiScale = frame.UiScale;
-        var pillRounding = BazookaLensTheme.Scaled(BazookaLensTheme.PillRounding, uiScale);
-        var buttonRounding = BazookaLensTheme.Scaled(BazookaLensTheme.ButtonRounding, uiScale);
-
-        var fillColor = layout.Placement.IsInsideFrame
-            ? BazookaLensTheme.ScaleAlpha(BazookaLensTheme.PillFill, 0.78f)
-            : BazookaLensTheme.PillFill;
-        var pillMin = new Vector2(rect.X, rect.Y);
-        var pillMax = new Vector2(rect.Right, rect.Bottom);
-        drawList.AddRectFilled(pillMin, pillMax, ImGui.GetColorU32(fillColor), pillRounding);
-        drawList.AddRect(pillMin, pillMax, ImGui.GetColorU32(BazookaLensTheme.PillBorder), pillRounding, ImDrawFlags.None, 1f);
-
-        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, layout.FramePadding);
-        ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, buttonRounding);
-        ImGui.PushStyleColor(ImGuiCol.Button, BazookaLensTheme.ToolbarButtonFill);
-        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, BazookaLensTheme.ToolbarButtonHovered);
-        ImGui.PushStyleColor(ImGuiCol.ButtonActive, BazookaLensTheme.ToolbarButtonActive);
-        ImGui.PushStyleColor(ImGuiCol.FrameBg, BazookaLensTheme.ToolbarButtonFill);
-        ImGui.PushStyleColor(ImGuiCol.FrameBgHovered, BazookaLensTheme.ToolbarButtonHovered);
-        ImGui.PushStyleColor(ImGuiCol.FrameBgActive, BazookaLensTheme.ToolbarButtonActive);
-        ImGui.PushStyleColor(ImGuiCol.PopupBg, BazookaLensTheme.PanelFill);
-        ImGui.PushStyleColor(ImGuiCol.Border, BazookaLensTheme.PillBorder);
-        ImGui.PushStyleColor(ImGuiCol.Text, BazookaLensTheme.PrimaryText);
-
-        try
-        {
-            var startX = layout.ContentX;
-            var rowY = layout.ContentY;
-            var spacingX = layout.ItemSpacing.X;
-            var spacingY = layout.ItemSpacing.Y;
-            var buttonHeight = layout.ButtonHeight;
-            var halfWidth = (layout.ContentWidth - spacingX) * 0.5f;
-
-            // Row 1: [Done] (Accent) [Cancel]
-            ImGui.PushStyleColor(ImGuiCol.Button, BazookaLensTheme.AccentPrimary);
-            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, BazookaLensTheme.AccentHovered);
-            ImGui.PushStyleColor(ImGuiCol.ButtonActive, BazookaLensTheme.AccentActive);
-            var doneClicked = DrawToolbarButton(
-                "Done##RegionOverlayDone",
-                startX,
-                rowY,
-                halfWidth,
-                buttonHeight,
-                ref anyItemHovered,
-                "Save region and close overlay");
-            ImGui.PopStyleColor(3);
-            if (doneClicked)
-            {
-                this.CloseEditor("ToolbarDone");
-                return true;
-            }
-
-            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, BazookaLensTheme.DangerHovered);
-            ImGui.PushStyleColor(ImGuiCol.ButtonActive, BazookaLensTheme.DangerActive);
-            var cancelClicked = DrawToolbarButton(
-                "Cancel##RegionOverlayCancel",
-                startX + halfWidth + spacingX,
-                rowY,
-                halfWidth,
-                buttonHeight,
-                ref anyItemHovered,
-                "Discard edits and restore previous region");
-            ImGui.PopStyleColor(2);
-            if (cancelClicked)
-            {
-                this.CancelEditor();
-                return true;
-            }
-
-            // Row 2: [Aspect Dropdown] [Flip]
-            rowY += buttonHeight + spacingY;
-            var flipWidth = layout.FlipWidth;
-            var comboWidth = MathF.Max(60f, layout.ContentWidth - flipWidth - spacingX);
-            ImGui.SetCursorScreenPos(new Vector2(startX, rowY));
-            ImGui.SetNextItemWidth(comboWidth);
-            var preview = RegionAspectPreset.FormatDropdownPreview(currentRegion, this.configuration.AspectLock);
-            var comboOpen = ImGui.BeginCombo("##RegionOverlayAspectCombo", preview);
-            this.isAspectPopupOpen = comboOpen;
-            anyItemHovered |= ImGui.IsItemHovered() || ImGui.IsItemActive() || comboOpen;
-            if (ImGui.IsItemHovered() && !comboOpen)
-                ImGui.SetTooltip("Aspect ratio preset (selecting a ratio locks aspect; Free unlocks)");
-
-            if (comboOpen)
-            {
-                foreach (var option in RegionAspectPreset.DropdownOptions)
-                {
-                    var isSelected = RegionAspectPreset.IsDropdownOptionSelected(option, currentRegion, this.configuration.AspectLock);
-                    if (ImGui.Selectable(option.Label, isSelected))
-                    {
-                        if (option.Ratio is null)
-                        {
-                            this.configuration.AspectLock = false;
-                        }
-                        else
-                        {
-                            var next = RegionAspectPreset.ApplyPreset(currentRegion, option.Ratio, frame.ViewportWidth, frame.ViewportHeight);
-                            this.ApplyRegionChangeWithUndo(next);
-                            this.configuration.AspectLock = true;
-                        }
-                    }
-
-                    if (isSelected)
-                        ImGui.SetItemDefaultFocus();
-                }
-
-                ImGui.EndCombo();
-            }
-
-            if (DrawToolbarButton(
-                "Flip##RegionOverlayFlip",
-                startX + comboWidth + spacingX,
-                rowY,
-                flipWidth,
-                buttonHeight,
-                ref anyItemHovered,
-                "Swap width and height (W\u2194H)"))
-            {
-                var flipped = RegionAspectPreset.FlipOrientation(currentRegion, frame.ViewportWidth, frame.ViewportHeight);
-                this.ApplyRegionChangeWithUndo(flipped);
-            }
-
-            // Row 3: [Lock] [Snap]
-            rowY += buttonHeight + spacingY;
-            var lockActive = this.configuration.AspectLock;
-            if (lockActive)
-            {
-                ImGui.PushStyleColor(ImGuiCol.Button, BazookaLensTheme.ToolbarActivePresetFill);
-                ImGui.PushStyleColor(ImGuiCol.ButtonHovered, BazookaLensTheme.AccentHovered);
-                ImGui.PushStyleColor(ImGuiCol.ButtonActive, BazookaLensTheme.AccentActive);
-            }
-
-            var lockClicked = DrawToolbarButton(
-                "Lock##RegionOverlayLock",
-                startX,
-                rowY,
-                halfWidth,
-                buttonHeight,
-                ref anyItemHovered,
-                lockActive
-                    ? "Aspect ratio locked (hold Shift while dragging to temporarily unlock)"
-                    : "Aspect ratio unlocked (hold Shift while dragging to temporarily lock)");
-            if (lockActive)
-                ImGui.PopStyleColor(3);
-            if (lockClicked)
-                this.configuration.AspectLock = !this.configuration.AspectLock;
-
-            var snapActive = this.configuration.RegionSnapEnabled;
-            if (snapActive)
-            {
-                ImGui.PushStyleColor(ImGuiCol.Button, BazookaLensTheme.ToolbarActivePresetFill);
-                ImGui.PushStyleColor(ImGuiCol.ButtonHovered, BazookaLensTheme.AccentHovered);
-                ImGui.PushStyleColor(ImGuiCol.ButtonActive, BazookaLensTheme.AccentActive);
-            }
-
-            var snapClicked = DrawToolbarButton(
-                "Snap##RegionOverlaySnap",
-                startX + halfWidth + spacingX,
-                rowY,
-                halfWidth,
-                buttonHeight,
-                ref anyItemHovered,
-                snapActive
-                    ? "Magnetic snap enabled (8px to edges/center; hold Alt to bypass)"
-                    : "Magnetic snap disabled");
-            if (snapActive)
-                ImGui.PopStyleColor(3);
-            if (snapClicked)
-                this.configuration.RegionSnapEnabled = !this.configuration.RegionSnapEnabled;
-
-            // Row 4: [Undo] [Center] [75%]
-            rowY += buttonHeight + spacingY;
-            var thirdWidth = (layout.ContentWidth - (spacingX * 2f)) / 3f;
-            var canUndo = this.undoStack.CanUndo;
-            if (!canUndo)
-                ImGui.BeginDisabled();
-            var undoClicked = DrawToolbarButton(
-                "Undo##RegionOverlayUndo",
-                startX,
-                rowY,
-                thirdWidth,
-                buttonHeight,
-                ref anyItemHovered,
-                "Undo last region change (Ctrl+Z)");
-            if (!canUndo)
-                ImGui.EndDisabled();
-            if (undoClicked && canUndo)
-                this.TryUndo();
-
-            if (DrawToolbarButton(
-                "Center##RegionOverlayCenter",
-                startX + thirdWidth + spacingX,
-                rowY,
-                thirdWidth,
-                buttonHeight,
-                ref anyItemHovered,
-                "Center frame in viewport"))
-            {
-                var centered = new RegionSelectionState(currentRegion.X, currentRegion.Y, currentRegion.Width, currentRegion.Height)
-                    .CenterInViewport(frame.ViewportWidth, frame.ViewportHeight);
-                this.ApplyRegionChangeWithUndo(new CaptureRegion(centered.X, centered.Y, centered.Width, centered.Height));
-            }
-
-            if (DrawToolbarButton(
-                "75%##RegionOverlayReset",
-                startX + ((thirdWidth + spacingX) * 2f),
-                rowY,
-                thirdWidth,
-                buttonHeight,
-                ref anyItemHovered,
-                "Reset to 75% centered frame"))
-            {
-                var reset = RegionSelectionDefaults.CreateCenteredRegion(frame.ViewportWidth, frame.ViewportHeight);
-                this.ApplyRegionChangeWithUndo(reset);
-            }
-
-            // Row 5: compact source & scaled output readout
-            rowY += buttonHeight + spacingY;
-            var readoutSize = ImGui.CalcTextSize(layout.ReadoutText);
-            var readoutX = startX + MathF.Max(0f, (layout.ContentWidth - readoutSize.X) * 0.5f);
-            drawList.AddText(
-                new Vector2(readoutX, rowY),
-                ImGui.GetColorU32(BazookaLensTheme.MutedText),
-                layout.ReadoutText);
-
-            return false;
-        }
-        finally
-        {
-            ImGui.PopStyleColor(9);
-            ImGui.PopStyleVar(2);
-        }
-    }
-
-    private static bool DrawToolbarButton(
-        string imguiLabel,
-        float x,
-        float y,
-        float width,
-        float height,
-        ref bool anyItemHovered,
-        string? tooltip = null)
-    {
-        ImGui.SetCursorScreenPos(new Vector2(x, y));
-        var clicked = ImGui.Button(imguiLabel, new Vector2(width, height));
-        var hovered = ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled);
-        anyItemHovered |= hovered || ImGui.IsItemActive();
-        if (tooltip is not null && hovered)
-            ImGui.SetTooltip(tooltip);
-        return clicked;
-    }
-
-    private void ApplyRegionChangeWithUndo(CaptureRegion nextRegion)
+    internal void ApplyRegionChangeWithUndo(CaptureRegion nextRegion)
     {
         if (this.configuration.Region is { } previous && previous != nextRegion)
             this.undoStack.Push(previous);
@@ -677,13 +400,55 @@ internal sealed class RegionOverlayWindow : Window, IDisposable
         this.configuration.RegionEnabled = true;
     }
 
-    private void TryUndo()
+    internal bool TryUndo()
     {
         if (!this.undoStack.TryPop(out var previous))
-            return;
+            return false;
 
         this.configuration.Region = previous;
         this.configuration.RegionEnabled = true;
+        return true;
+    }
+
+    internal void ApplyAspectOption(RegionAspectDropdownOption option, int viewportWidth, int viewportHeight)
+    {
+        if (option.Ratio is null)
+        {
+            this.configuration.AspectLock = false;
+            return;
+        }
+
+        if (this.configuration.Region is not { } currentRegion)
+            currentRegion = RegionSelectionDefaults.CreateCenteredRegion(viewportWidth, viewportHeight);
+
+        var next = RegionAspectPreset.ApplyPreset(currentRegion, option.Ratio, viewportWidth, viewportHeight);
+        this.ApplyRegionChangeWithUndo(next);
+        this.configuration.AspectLock = true;
+    }
+
+    internal void FlipOrientation(int viewportWidth, int viewportHeight)
+    {
+        if (this.configuration.Region is not { } currentRegion)
+            currentRegion = RegionSelectionDefaults.CreateCenteredRegion(viewportWidth, viewportHeight);
+
+        var flipped = RegionAspectPreset.FlipOrientation(currentRegion, viewportWidth, viewportHeight);
+        this.ApplyRegionChangeWithUndo(flipped);
+    }
+
+    internal void CenterInViewport(int viewportWidth, int viewportHeight)
+    {
+        if (this.configuration.Region is not { } currentRegion)
+            currentRegion = RegionSelectionDefaults.CreateCenteredRegion(viewportWidth, viewportHeight);
+
+        var centered = new RegionSelectionState(currentRegion.X, currentRegion.Y, currentRegion.Width, currentRegion.Height)
+            .CenterInViewport(viewportWidth, viewportHeight);
+        this.ApplyRegionChangeWithUndo(new CaptureRegion(centered.X, centered.Y, centered.Width, centered.Height));
+    }
+
+    internal void ResetToDefault(int viewportWidth, int viewportHeight)
+    {
+        var reset = RegionSelectionDefaults.CreateCenteredRegion(viewportWidth, viewportHeight);
+        this.ApplyRegionChangeWithUndo(reset);
     }
 
     private void UpdateMouseDrag(
@@ -691,9 +456,9 @@ internal sealed class RegionOverlayWindow : Window, IDisposable
         int viewportHeight,
         CaptureRegion clampedRegion,
         RegionDragHandle? hoveredHandle,
-        bool toolbarBlocked)
+        bool pointerBlocked)
     {
-        if (this.activeHandle is null && !toolbarBlocked && hoveredHandle is not null && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+        if (this.activeHandle is null && !pointerBlocked && hoveredHandle is not null && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
         {
             this.activeHandle = hoveredHandle.Value;
             this.dragStartState = new RegionSelectionState(clampedRegion.X, clampedRegion.Y, clampedRegion.Width, clampedRegion.Height);
@@ -767,7 +532,7 @@ internal sealed class RegionOverlayWindow : Window, IDisposable
 
     private void HandleKeyboardShortcuts(int viewportWidth, int viewportHeight)
     {
-        if (this.activeHandle is not null || this.isAspectPopupOpen)
+        if (this.activeHandle is not null)
             return;
 
         if (this.isExternalTextInputActive?.Invoke() == true)
@@ -806,47 +571,6 @@ internal sealed class RegionOverlayWindow : Window, IDisposable
         var next = new CaptureRegion(nudged.X, nudged.Y, nudged.Width, nudged.Height);
         if (next != current)
             this.ApplyRegionChangeWithUndo(next);
-    }
-
-    private ToolbarLayout ComputeToolbarLayout(
-        UiScreenRect regionRect,
-        UiScreenRect viewportRect,
-        CaptureRegion region,
-        float uiScale)
-    {
-        var padding = BazookaLensTheme.Scaled(ToolbarPaddingLogical, uiScale);
-        var framePadding = BazookaLensTheme.Scaled(ToolbarFramePaddingLogical, uiScale);
-        var itemSpacing = BazookaLensTheme.Scaled(ToolbarItemSpacingLogical, uiScale);
-        var margin = BazookaLensTheme.Scaled(RegionOverlayInput.DefaultToolbarMargin, uiScale);
-
-        var scale = CaptureScalePolicy.Normalize(this.configuration.Scale);
-        var scaled = scale > 0 ? region.Scale(scale) : region;
-        var scaleText = scale.ToString("0.00", CultureInfo.InvariantCulture);
-        var readoutText = $"{region.Width}\u00D7{region.Height} \u2192 {scaled.Width}\u00D7{scaled.Height} @ {scaleText}x";
-        var readoutSize = ImGui.CalcTextSize(readoutText);
-
-        var flipWidth = MathF.Max(
-            BazookaLensTheme.Scaled(FlipButtonMinWidthLogical, uiScale),
-            ImGui.CalcTextSize("Flip").X + (framePadding.X * 2f));
-        var contentWidth = MathF.Max(
-            BazookaLensTheme.Scaled(MinToolbarContentWidthLogical, uiScale),
-            readoutSize.X);
-
-        var buttonHeight = ImGui.GetTextLineHeight() + (framePadding.Y * 2f);
-        var contentHeight = (buttonHeight * 4f) + (itemSpacing.Y * 4f) + readoutSize.Y;
-        var toolbarSize = new Vector2(contentWidth + (padding.X * 2f), contentHeight + (padding.Y * 2f));
-
-        var placement = RegionOverlayInput.ComputeToolbarPlacement(regionRect, viewportRect, toolbarSize, margin);
-        return new ToolbarLayout(
-            placement,
-            placement.Rect.X + padding.X,
-            placement.Rect.Y + padding.Y,
-            contentWidth,
-            buttonHeight,
-            flipWidth,
-            framePadding,
-            itemSpacing,
-            readoutText);
     }
 
     private static UiScreenRect GetHandleZone(
@@ -1020,17 +744,6 @@ internal sealed class RegionOverlayWindow : Window, IDisposable
             color);
     }
 
-    private readonly record struct ToolbarLayout(
-        ToolbarPlacement Placement,
-        float ContentX,
-        float ContentY,
-        float ContentWidth,
-        float ButtonHeight,
-        float FlipWidth,
-        Vector2 FramePadding,
-        Vector2 ItemSpacing,
-        string ReadoutText);
-
     private readonly record struct OverlayFrameContext(
         Vector2 ViewportPos,
         Vector2 ViewportSize,
@@ -1046,9 +759,7 @@ internal sealed class RegionOverlayWindow : Window, IDisposable
         float AnchorInset,
         float EdgeThickness,
         float CenterHandleSize,
-        ToolbarLayout ToolbarLayout,
-        bool IsToolbarVisible,
-        bool IsMouseOverToolbar,
+        bool IsPointerBlockedByUi,
         RegionDragHandle? HoveredHandle,
         bool ShouldCaptureMouse);
 }

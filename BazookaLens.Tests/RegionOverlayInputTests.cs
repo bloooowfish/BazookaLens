@@ -66,122 +66,81 @@ public sealed class RegionOverlayInputTests
     }
 
     [Fact]
-    public void ShouldCaptureMouseOnlyWhenInteractingWithHandlesToolbarPopupOrActiveDrag()
+    public void ShouldCaptureMouseOnlyWhenInteractingWithUnblockedHandlesOrActiveDrag()
     {
-        var toolbar = new UiScreenRect(1400, 100, 236, 160);
-        var insideToolbar = new Vector2(1450, 150);
-        var openSpace = new Vector2(500, 500);
-
+        // Idle open space -> pass straight through to GPose camera.
         Assert.False(RegionOverlayInput.ShouldCaptureMouse(
             hasActiveHandle: false,
-            isPopupOpen: false,
-            isToolbarVisible: true,
-            toolbarRect: toolbar,
             hoveredHandle: null,
-            mousePos: openSpace));
+            isPointerBlockedByUi: false));
 
+        // Hovering a handle when not blocked by Mini Bar -> capture mouse.
         Assert.True(RegionOverlayInput.ShouldCaptureMouse(
             hasActiveHandle: false,
-            isPopupOpen: false,
-            isToolbarVisible: true,
-            toolbarRect: toolbar,
-            hoveredHandle: null,
-            mousePos: insideToolbar));
-
-        // Hidden toolbar never captures mouse.
-        Assert.False(RegionOverlayInput.ShouldCaptureMouse(
-            hasActiveHandle: false,
-            isPopupOpen: false,
-            isToolbarVisible: false,
-            toolbarRect: toolbar,
-            hoveredHandle: null,
-            mousePos: insideToolbar));
-
-        Assert.True(RegionOverlayInput.ShouldCaptureMouse(
-            hasActiveHandle: false,
-            isPopupOpen: false,
-            isToolbarVisible: true,
-            toolbarRect: toolbar,
             hoveredHandle: RegionDragHandle.Move,
-            mousePos: openSpace));
+            isPointerBlockedByUi: false));
 
+        // Hovering a handle underneath Mini Bar / edit bar -> yield to bar.
+        Assert.False(RegionOverlayInput.ShouldCaptureMouse(
+            hasActiveHandle: false,
+            hoveredHandle: RegionDragHandle.Move,
+            isPointerBlockedByUi: true));
+
+        // Actively dragging a handle locks mouse capture even when cursor crosses over UI.
         Assert.True(RegionOverlayInput.ShouldCaptureMouse(
             hasActiveHandle: true,
-            isPopupOpen: false,
-            isToolbarVisible: false,
-            toolbarRect: toolbar,
             hoveredHandle: null,
-            mousePos: openSpace));
-
+            isPointerBlockedByUi: false));
         Assert.True(RegionOverlayInput.ShouldCaptureMouse(
-            hasActiveHandle: false,
-            isPopupOpen: true,
-            isToolbarVisible: true,
-            toolbarRect: toolbar,
+            hasActiveHandle: true,
             hoveredHandle: null,
-            mousePos: openSpace));
+            isPointerBlockedByUi: true));
     }
 
     [Fact]
-    public void ComputeToolbarPlacementPrefersRightThenLeftForVerticalPortraits()
+    public void RegionOverlayEventsAndToolbarActionsManageSnapshotUndoFlipCenterAndReset()
     {
-        var viewport = new UiScreenRect(0, 0, 1920, 1080);
-        var toolbarSize = new Vector2(236, 164);
+        var originalRegion = new CaptureRegion(160, 90, 960, 540);
+        var config = new Configuration
+        {
+            Region = originalRegion,
+            RegionEnabled = true,
+        };
+        var suppression = new OwnUiSuppressionController();
+        var overlay = new RegionOverlayWindow(config, suppression, isExternalTextInputActive: () => false);
+        var openedCount = 0;
+        var closedCount = 0;
+        overlay.EditorOpened += () => openedCount++;
+        overlay.EditorClosed += () => closedCount++;
 
-        // Centered 4:5 portrait -> equal space on Left/Right -> picks Right outside frame.
-        var centeredPortrait = new UiScreenRect(600, 90, 720, 900);
-        var rightPlacement = RegionOverlayInput.ComputeToolbarPlacement(centeredPortrait, viewport, toolbarSize, margin: 12f);
-        Assert.Equal(ToolbarPlacementSide.Right, rightPlacement.Side);
-        Assert.False(rightPlacement.IsInsideFrame);
-        Assert.True(rightPlacement.Rect.X >= centeredPortrait.Right + 12f);
-        Assert.True(rightPlacement.Rect.Right <= viewport.Right);
+        Assert.False(overlay.CanUndo);
+        overlay.OpenEditor();
+        Assert.Equal(1, openedCount);
+        Assert.Equal(0, closedCount);
 
-        // Portrait pushed to right edge -> picks Left outside frame.
-        var rightEdgePortrait = new UiScreenRect(1180, 90, 720, 900);
-        var leftPlacement = RegionOverlayInput.ComputeToolbarPlacement(rightEdgePortrait, viewport, toolbarSize, margin: 12f);
-        Assert.Equal(ToolbarPlacementSide.Left, leftPlacement.Side);
-        Assert.False(leftPlacement.IsInsideFrame);
-        Assert.True(leftPlacement.Rect.Right <= rightEdgePortrait.X - 12f);
-        Assert.True(leftPlacement.Rect.X >= viewport.X);
+        overlay.FlipOrientation(1920, 1080);
+        Assert.True(overlay.CanUndo);
+        Assert.NotEqual(originalRegion, config.Region);
+        var flipped = config.Region!.Value;
 
-        // Vertical portrait where bottomSpace (450) > rightSpace (300), but Right still fits:
-        // must still prefer Right/Left so vertical framing remains clear.
-        var squareViewport = new UiScreenRect(0, 0, 1200, 1200);
-        var upperPortrait = new UiScreenRect(400, 125, 500, 625);
-        var sidePreferred = RegionOverlayInput.ComputeToolbarPlacement(upperPortrait, squareViewport, toolbarSize, margin: 12f);
-        Assert.Equal(ToolbarPlacementSide.Left, sidePreferred.Side);
-        Assert.False(sidePreferred.IsInsideFrame);
-    }
+        overlay.CenterInViewport(1920, 1080);
+        overlay.ResetToDefault(1920, 1080);
+        Assert.True(overlay.TryUndo()); // undo reset -> centered
+        Assert.True(overlay.TryUndo()); // undo centered -> flipped
+        Assert.Equal(flipped, config.Region);
+        Assert.True(overlay.TryUndo()); // undo flip -> original
+        Assert.Equal(originalRegion, config.Region);
+        Assert.False(overlay.CanUndo);
 
-    [Fact]
-    public void ComputeToolbarPlacementSelectsLargestOutsideSpaceForLandscapeAndFallsBackInsideWhenFull()
-    {
-        var viewport = new UiScreenRect(0, 0, 1920, 1080);
-        var toolbarSize = new Vector2(236, 164);
+        // ApplyAspectOption locks on ratio, unlocks on Free.
+        overlay.ApplyAspectOption(new RegionAspectDropdownOption("1:1", 1.0), 1920, 1080);
+        Assert.True(config.AspectLock);
+        overlay.ApplyAspectOption(new RegionAspectDropdownOption("Free", null), 1920, 1080);
+        Assert.False(config.AspectLock);
 
-        // Letterbox filling width with room below -> Bottom.
-        var letterboxTop = new UiScreenRect(0, 80, 1920, 680);
-        var bottomPlacement = RegionOverlayInput.ComputeToolbarPlacement(letterboxTop, viewport, toolbarSize, margin: 12f);
-        Assert.Equal(ToolbarPlacementSide.Bottom, bottomPlacement.Side);
-        Assert.False(bottomPlacement.IsInsideFrame);
-        Assert.True(bottomPlacement.Rect.Y >= letterboxTop.Bottom + 12f);
-        Assert.True(bottomPlacement.Rect.Bottom <= viewport.Bottom);
-
-        // Letterbox pushed to bottom -> Top.
-        var letterboxBottom = new UiScreenRect(0, 400, 1920, 680);
-        var topPlacement = RegionOverlayInput.ComputeToolbarPlacement(letterboxBottom, viewport, toolbarSize, margin: 12f);
-        Assert.Equal(ToolbarPlacementSide.Top, topPlacement.Side);
-        Assert.False(topPlacement.IsInsideFrame);
-        Assert.True(topPlacement.Rect.Bottom <= letterboxBottom.Y - 12f);
-        Assert.True(topPlacement.Rect.Y >= viewport.Y);
-
-        // Full-viewport crop -> falls back to InsideBottom inside viewport.
-        var fullCrop = new UiScreenRect(0, 0, 1920, 1080);
-        var fallback = RegionOverlayInput.ComputeToolbarPlacement(fullCrop, viewport, toolbarSize, margin: 12f);
-        Assert.Equal(ToolbarPlacementSide.InsideBottom, fallback.Side);
-        Assert.True(fallback.IsInsideFrame);
-        Assert.True(fallback.Rect.X >= viewport.X && fallback.Rect.Right <= viewport.Right);
-        Assert.True(fallback.Rect.Y >= viewport.Y && fallback.Rect.Bottom <= viewport.Bottom);
+        overlay.CancelEditor();
+        Assert.Equal(1, closedCount);
+        Assert.Equal(originalRegion, config.Region);
     }
 
     [Fact]

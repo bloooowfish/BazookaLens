@@ -37,9 +37,15 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
     private readonly Action? onCancelCountdown;
     private readonly Func<Guid?, (ImTextureID Handle, Vector2 Size)?>? thumbnailProvider;
     private readonly Action<Guid>? openLoupeForEntry;
+    private readonly RegionOverlayWindow? regionOverlayWindow;
+    private readonly Action? onOpenRegionEditor;
     private readonly MiniViewfinderState state = new();
 
     private Vector2 lastBarSize = new(460f, 38f);
+    private UiScreenRect lastScreenRect;
+    private bool openedTemporarilyForRegionEdit;
+    private bool suppressNextManualCloseNotification;
+    private bool isEditComboPopupOpen;
     private bool pushedStyles;
 
     public MiniViewfinderWindow(
@@ -56,7 +62,9 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
         CountdownController? countdownController = null,
         Action? onCancelCountdown = null,
         Func<Guid?, (ImTextureID Handle, Vector2 Size)?>? thumbnailProvider = null,
-        Action<Guid>? openLoupeForEntry = null)
+        Action<Guid>? openLoupeForEntry = null,
+        RegionOverlayWindow? regionOverlayWindow = null,
+        Action? onOpenRegionEditor = null)
         : base(
             "Bazooka Lens Mini###BazookaLensMiniViewfinder",
             ImGuiWindowFlags.NoTitleBar |
@@ -83,6 +91,8 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
         this.onCancelCountdown = onCancelCountdown;
         this.thumbnailProvider = thumbnailProvider;
         this.openLoupeForEntry = openLoupeForEntry;
+        this.regionOverlayWindow = regionOverlayWindow;
+        this.onOpenRegionEditor = onOpenRegionEditor;
 
         this.ShowCloseButton = false;
         this.RespectCloseHotkey = false;
@@ -97,6 +107,33 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
     {
     }
 
+    public void OpenForRegionEdit()
+    {
+        if (!this.IsOpen)
+        {
+            this.openedTemporarilyForRegionEdit = true;
+            this.IsOpen = true;
+        }
+    }
+
+    public void NotifyRegionEditClosed()
+    {
+        this.isEditComboPopupOpen = false;
+        if (this.openedTemporarilyForRegionEdit)
+        {
+            this.openedTemporarilyForRegionEdit = false;
+            this.suppressNextManualCloseNotification = true;
+            this.IsOpen = false;
+        }
+    }
+
+    public bool IsBlockingOverlayAt(Vector2 mousePos)
+    {
+        return this.IsOpen &&
+            this.DrawConditions() &&
+            (this.isEditComboPopupOpen || this.lastScreenRect.Contains(mousePos));
+    }
+
     public override void OnOpen()
     {
         this.state.SeedLastResult(this.captureUiState.LastResult);
@@ -105,6 +142,14 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
     public override void OnClose()
     {
         this.state.DismissCompleted();
+        this.isEditComboPopupOpen = false;
+        if (this.suppressNextManualCloseNotification)
+        {
+            this.suppressNextManualCloseNotification = false;
+            return;
+        }
+
+        this.openedTemporarilyForRegionEdit = false;
         this.onManualClose?.Invoke();
     }
 
@@ -113,6 +158,10 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
         // Clean capture always hides the mini bar via OwnUiSuppressionController.
         if (this.ownUiSuppressionController.IsSuppressed)
             return false;
+
+        // During region editing, hide while actively dragging a handle so top-edge drags are unobstructed.
+        if (this.regionOverlayWindow?.IsOpen == true)
+            return !this.regionOverlayWindow.IsDraggingHandle;
 
         // During self-timer countdown (before resize/clean capture starts), keep the bar visible for clickable Cancel.
         if (this.countdownController?.IsActive == true)
@@ -162,11 +211,15 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
         var viewportWidth = Math.Max(1, (int)viewport.Size.X);
         var viewportHeight = Math.Max(1, (int)viewport.Size.Y);
 
+        this.isEditComboPopupOpen = false;
+
+        var isRegionEditing = this.regionOverlayWindow?.IsOpen == true;
         var isCountdownActive = this.countdownController?.IsActive == true;
         var displayMode = this.state.Update(
             this.captureUiState.LastResult,
             this.captureUiState.IsCapturing,
             isCountdownActive,
+            isRegionEditing,
             DateTimeOffset.UtcNow);
 
         var summary = CaptureOutputSummary.Compute(
@@ -184,9 +237,15 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
 
         this.DrawDragGrip(viewport.Pos, viewport.Size, uiScale);
 
-        if (displayMode == MiniBarDisplayMode.Countdown && this.countdownController is not null)
+        if (displayMode == MiniBarDisplayMode.RegionEdit && this.regionOverlayWindow is not null)
+        {
+            this.DrawRegionEditControls(viewportWidth, viewportHeight, availableWidth, uiScale);
+        }
+        else if (displayMode == MiniBarDisplayMode.Countdown && this.countdownController is not null)
         {
             this.DrawCountdownControls(summary, uiScale);
+            ImGui.SameLine();
+            this.DrawWindowActions();
         }
         else
         {
@@ -201,12 +260,195 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
             {
                 this.DrawIdleControls(summary, visibility, viewportWidth, viewportHeight, uiScale);
             }
+
+            ImGui.SameLine();
+            this.DrawWindowActions();
+        }
+
+        var winPos = ImGui.GetWindowPos();
+        var winSize = ImGui.GetWindowSize();
+        this.lastBarSize = winSize;
+        this.lastScreenRect = UiScreenRect.FromPositionAndSize(winPos, winSize);
+    }
+
+    private void DrawRegionEditControls(int viewportWidth, int viewportHeight, float availableWidth, float uiScale)
+    {
+        var overlay = this.regionOverlayWindow!;
+        var region = this.configuration.Region is { } r
+            ? RegionSelectionDefaults.ClampRegion(r, viewportWidth, viewportHeight)
+            : RegionSelectionDefaults.CreateCenteredRegion(viewportWidth, viewportHeight);
+
+        ImGui.SameLine();
+        ImGui.PushStyleColor(ImGuiCol.Button, BazookaLensTheme.AccentPrimary);
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, BazookaLensTheme.AccentHovered);
+        ImGui.PushStyleColor(ImGuiCol.ButtonActive, BazookaLensTheme.AccentActive);
+        var doneClicked = ImGui.Button("Done##MiniRegionDone");
+        ImGui.PopStyleColor(3);
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Save region and close overlay");
+        if (doneClicked)
+        {
+            overlay.CloseEditor();
+            if (this.configuration.Region is { } saved)
+                this.draftState.SyncRegion(saved);
+            return;
         }
 
         ImGui.SameLine();
-        this.DrawWindowActions();
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, BazookaLensTheme.DangerHovered);
+        ImGui.PushStyleColor(ImGuiCol.ButtonActive, BazookaLensTheme.DangerActive);
+        var cancelClicked = ImGui.Button("Cancel##MiniRegionCancel");
+        ImGui.PopStyleColor(2);
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Discard edits and restore previous region");
+        if (cancelClicked)
+        {
+            overlay.CancelEditor();
+            if (this.configuration.Region is { } restored)
+                this.draftState.SyncRegion(restored);
+            else
+                this.draftState.ClearRegionSync();
+            return;
+        }
 
-        this.lastBarSize = ImGui.GetWindowSize();
+        ImGui.SameLine();
+        var preview = RegionAspectPreset.FormatDropdownPreview(region, this.configuration.AspectLock);
+        ImGui.SetNextItemWidth(BazookaLensTheme.Scaled(84f, uiScale));
+        var comboOpen = ImGui.BeginCombo("##MiniRegionAspectCombo", preview);
+        this.isEditComboPopupOpen = comboOpen;
+        if (ImGui.IsItemHovered() && !comboOpen)
+            ImGui.SetTooltip("Aspect ratio preset (selecting a ratio locks aspect; Free unlocks)");
+
+        if (comboOpen)
+        {
+            foreach (var option in RegionAspectPreset.DropdownOptions)
+            {
+                var isSelected = RegionAspectPreset.IsDropdownOptionSelected(option, region, this.configuration.AspectLock);
+                if (ImGui.Selectable($"{option.Label}##MiniRegionAspectOpt_{option.Label}", isSelected))
+                {
+                    overlay.ApplyAspectOption(option, viewportWidth, viewportHeight);
+                    if (this.configuration.Region is { } updated)
+                        this.draftState.SyncRegion(updated);
+                }
+
+                if (isSelected)
+                    ImGui.SetItemDefaultFocus();
+            }
+
+            ImGui.EndCombo();
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Button("Flip##MiniRegionFlip"))
+        {
+            overlay.FlipOrientation(viewportWidth, viewportHeight);
+            if (this.configuration.Region is { } flipped)
+                this.draftState.SyncRegion(flipped);
+        }
+
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Swap width and height (W\u2194H)");
+
+        ImGui.SameLine();
+        var lockActive = this.configuration.AspectLock;
+        if (lockActive)
+        {
+            ImGui.PushStyleColor(ImGuiCol.Button, BazookaLensTheme.AccentPrimary);
+            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, BazookaLensTheme.AccentHovered);
+            ImGui.PushStyleColor(ImGuiCol.ButtonActive, BazookaLensTheme.AccentActive);
+        }
+
+        var lockClicked = ImGuiComponents.IconButton(
+            "MiniRegionLock",
+            lockActive ? FontAwesomeIcon.Lock : FontAwesomeIcon.Unlock);
+        if (lockActive)
+            ImGui.PopStyleColor(3);
+        if (lockClicked)
+            this.configuration.AspectLock = !this.configuration.AspectLock;
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.SetTooltip(lockActive
+                ? "Aspect ratio locked (hold Shift while dragging to temporarily unlock)"
+                : "Aspect ratio unlocked (hold Shift while dragging to temporarily lock)");
+        }
+
+        ImGui.SameLine();
+        var snapActive = this.configuration.RegionSnapEnabled;
+        if (snapActive)
+        {
+            ImGui.PushStyleColor(ImGuiCol.Button, BazookaLensTheme.AccentPrimary);
+            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, BazookaLensTheme.AccentHovered);
+            ImGui.PushStyleColor(ImGuiCol.ButtonActive, BazookaLensTheme.AccentActive);
+        }
+
+        var snapClicked = ImGuiComponents.IconButton("MiniRegionSnap", FontAwesomeIcon.Magnet);
+        if (snapActive)
+            ImGui.PopStyleColor(3);
+        if (snapClicked)
+            this.configuration.RegionSnapEnabled = !this.configuration.RegionSnapEnabled;
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.SetTooltip(snapActive
+                ? "Magnetic snap enabled (8px to edges/center; hold Alt to bypass)"
+                : "Magnetic snap disabled");
+        }
+
+        ImGui.SameLine();
+        var canUndo = overlay.CanUndo;
+        if (!canUndo)
+            ImGui.BeginDisabled();
+        if (ImGui.Button("Undo##MiniRegionUndo") && canUndo)
+        {
+            if (overlay.TryUndo() && this.configuration.Region is { } undone)
+                this.draftState.SyncRegion(undone);
+        }
+
+        if (!canUndo)
+            ImGui.EndDisabled();
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            ImGui.SetTooltip("Undo (Ctrl+Z)");
+
+        ImGui.SameLine();
+        if (ImGui.Button("Center##MiniRegionCenter"))
+        {
+            overlay.CenterInViewport(viewportWidth, viewportHeight);
+            if (this.configuration.Region is { } centered)
+                this.draftState.SyncRegion(centered);
+        }
+
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Center frame in viewport");
+
+        ImGui.SameLine();
+        if (ImGui.Button("75%##MiniRegionReset"))
+        {
+            overlay.ResetToDefault(viewportWidth, viewportHeight);
+            if (this.configuration.Region is { } reset)
+                this.draftState.SyncRegion(reset);
+        }
+
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Reset to 75% centered frame");
+
+        if (availableWidth >= BazookaLensTheme.Scaled(760f, uiScale))
+        {
+            var scale = CaptureScalePolicy.Normalize(this.configuration.Scale);
+            var scaled = scale > 0 ? region.Scale(scale) : region;
+            var readoutText = string.Create(
+                CultureInfo.InvariantCulture,
+                $"{region.Width}\u00D7{region.Height} \u2192 {scaled.Width}\u00D7{scaled.Height}");
+            var textSize = ImGui.CalcTextSize(readoutText);
+            var slotWidth = MathF.Max(
+                ImGui.CalcTextSize("9999\u00D79999 \u2192 9999\u00D79999").X,
+                textSize.X);
+
+            ImGui.SameLine();
+            var slotStart = ImGui.GetCursorPos();
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextColored(BazookaLensTheme.MutedText, readoutText);
+            ImGui.SetCursorPos(slotStart);
+            ImGui.Dummy(new Vector2(slotWidth, ImGui.GetFrameHeight()));
+        }
     }
 
     private void DrawCountdownControls(CaptureOutputSummary summary, float uiScale)
@@ -450,6 +692,15 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
 
                 if (ImGui.IsItemHovered())
                     ImGui.SetTooltip(this.configuration.AspectLock ? "Aspect lock ON" : "Aspect lock OFF");
+            }
+
+            if (this.onOpenRegionEditor is not null)
+            {
+                ImGui.SameLine();
+                if (ImGuiComponents.IconButton("MiniEditRegion", FontAwesomeIcon.Crop))
+                    this.onOpenRegionEditor();
+                if (ImGui.IsItemHovered())
+                    ImGui.SetTooltip("Edit crop region overlay");
             }
         }
 

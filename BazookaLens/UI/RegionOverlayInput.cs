@@ -29,27 +29,12 @@ internal readonly record struct UiScreenRect(float X, float Y, float Width, floa
     }
 }
 
-internal enum ToolbarPlacementSide
-{
-    Right,
-    Left,
-    Bottom,
-    Top,
-    InsideBottom,
-}
-
-internal readonly record struct ToolbarPlacement(
-    UiScreenRect Rect,
-    ToolbarPlacementSide Side,
-    bool IsInsideFrame);
-
 internal static class RegionOverlayInput
 {
     public const float DefaultAnchorSize = 24f;
     public const float DefaultAnchorInset = 0f;
     public const float DefaultEdgeThickness = 8f;
     public const float DefaultCenterHandleSize = 36f;
-    public const float DefaultToolbarMargin = 12f;
 
     public static RegionDragHandle? ResolveHandle(
         Vector2 mouse,
@@ -80,16 +65,11 @@ internal static class RegionOverlayInput
 
     public static bool ShouldCaptureMouse(
         bool hasActiveHandle,
-        bool isPopupOpen,
-        bool isToolbarVisible,
-        UiScreenRect toolbarRect,
         RegionDragHandle? hoveredHandle,
-        Vector2 mousePos)
+        bool isPointerBlockedByUi)
     {
         return hasActiveHandle ||
-            isPopupOpen ||
-            (isToolbarVisible && toolbarRect.Contains(mousePos)) ||
-            hoveredHandle is not null;
+            (!isPointerBlockedByUi && hoveredHandle is not null);
     }
 
     public static UiScreenRect CreateCenterMoveZone(
@@ -144,117 +124,6 @@ internal static class RegionOverlayInput
         }
 
         return zones.ToArray();
-    }
-
-    public static ToolbarPlacement ComputeToolbarPlacement(
-        UiScreenRect regionRect,
-        UiScreenRect viewportRect,
-        Vector2 toolbarSize,
-        float margin = DefaultToolbarMargin)
-    {
-        var safeMargin = MathF.Max(0f, margin);
-        var width = MathF.Max(1f, toolbarSize.X);
-        var height = MathF.Max(1f, toolbarSize.Y);
-
-        var rightSpace = viewportRect.Right - regionRect.Right;
-        var leftSpace = regionRect.X - viewportRect.X;
-        var bottomSpace = viewportRect.Bottom - regionRect.Bottom;
-        var topSpace = regionRect.Y - viewportRect.Y;
-
-        var rightFits = rightSpace >= width + safeMargin;
-        var leftFits = leftSpace >= width + safeMargin;
-        var bottomFits = bottomSpace >= height + safeMargin;
-        var topFits = topSpace >= height + safeMargin;
-
-        var isPortrait = regionRect.Height > regionRect.Width;
-
-        // For vertical portraits, prefer Right/Left when either fits so the subject's head above the frame stays clear.
-        ToolbarPlacementSide? chosenSide = null;
-        if (isPortrait && (rightFits || leftFits))
-        {
-            if (rightFits && (!leftFits || rightSpace >= leftSpace))
-                chosenSide = ToolbarPlacementSide.Right;
-            else
-                chosenSide = ToolbarPlacementSide.Left;
-        }
-        else
-        {
-            var bestSpace = -1f;
-            TrySelectCandidate(ToolbarPlacementSide.Right, rightFits, rightSpace, ref chosenSide, ref bestSpace);
-            TrySelectCandidate(ToolbarPlacementSide.Left, leftFits, leftSpace, ref chosenSide, ref bestSpace);
-            TrySelectCandidate(ToolbarPlacementSide.Bottom, bottomFits, bottomSpace, ref chosenSide, ref bestSpace);
-            TrySelectCandidate(ToolbarPlacementSide.Top, topFits, topSpace, ref chosenSide, ref bestSpace);
-        }
-
-        if (chosenSide is { } outsideSide)
-        {
-            var clampedMinX = viewportRect.X + safeMargin;
-            var clampedMaxX = viewportRect.Right - safeMargin - width;
-            if (clampedMaxX < clampedMinX)
-            {
-                clampedMinX = viewportRect.X;
-                clampedMaxX = MathF.Max(viewportRect.X, viewportRect.Right - width);
-            }
-
-            var clampedMinY = viewportRect.Y + safeMargin;
-            var clampedMaxY = viewportRect.Bottom - safeMargin - height;
-            if (clampedMaxY < clampedMinY)
-            {
-                clampedMinY = viewportRect.Y;
-                clampedMaxY = MathF.Max(viewportRect.Y, viewportRect.Bottom - height);
-            }
-
-            UiScreenRect outsideRect = outsideSide switch
-            {
-                ToolbarPlacementSide.Right => new UiScreenRect(
-                    regionRect.Right + safeMargin,
-                    Math.Clamp(regionRect.Y, clampedMinY, clampedMaxY),
-                    width,
-                    height),
-                ToolbarPlacementSide.Left => new UiScreenRect(
-                    regionRect.X - safeMargin - width,
-                    Math.Clamp(regionRect.Y, clampedMinY, clampedMaxY),
-                    width,
-                    height),
-                ToolbarPlacementSide.Bottom => new UiScreenRect(
-                    Math.Clamp(regionRect.X + ((regionRect.Width - width) * 0.5f), clampedMinX, clampedMaxX),
-                    regionRect.Bottom + safeMargin,
-                    width,
-                    height),
-                ToolbarPlacementSide.Top => new UiScreenRect(
-                    Math.Clamp(regionRect.X + ((regionRect.Width - width) * 0.5f), clampedMinX, clampedMaxX),
-                    regionRect.Y - safeMargin - height,
-                    width,
-                    height),
-                _ => throw new InvalidOperationException("Unexpected outside placement side."),
-            };
-
-            return new ToolbarPlacement(outsideRect, outsideSide, IsInsideFrame: false);
-        }
-
-        var insideMinX = viewportRect.X + safeMargin;
-        var insideMaxX = viewportRect.Right - safeMargin - width;
-        if (insideMaxX < insideMinX)
-        {
-            insideMinX = viewportRect.X;
-            insideMaxX = MathF.Max(viewportRect.X, viewportRect.Right - width);
-        }
-
-        var insideMinY = viewportRect.Y + safeMargin;
-        var insideMaxY = viewportRect.Bottom - safeMargin - height;
-        if (insideMaxY < insideMinY)
-        {
-            insideMinY = viewportRect.Y;
-            insideMaxY = MathF.Max(viewportRect.Y, viewportRect.Bottom - height);
-        }
-
-        var insideX = Math.Clamp(regionRect.X + ((regionRect.Width - width) * 0.5f), insideMinX, insideMaxX);
-        var insideY = Math.Clamp(regionRect.Bottom - height - safeMargin, insideMinY, insideMaxY);
-
-        return new ToolbarPlacement(
-            new UiScreenRect(insideX, insideY, width, height),
-            ToolbarPlacementSide.InsideBottom,
-            IsInsideFrame: true);
     }
 
     public static Vector2 ComputeLabelPosition(
@@ -337,22 +206,5 @@ internal static class RegionOverlayInput
             RegionDragHandle.BottomRight => [bottom, right],
             _ => [],
         };
-    }
-
-    private static void TrySelectCandidate(
-        ToolbarPlacementSide side,
-        bool fits,
-        float availableSpace,
-        ref ToolbarPlacementSide? bestSide,
-        ref float bestSpace)
-    {
-        if (!fits)
-            return;
-
-        if (bestSide is null || availableSpace > bestSpace)
-        {
-            bestSide = side;
-            bestSpace = availableSpace;
-        }
     }
 }

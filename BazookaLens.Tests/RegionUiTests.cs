@@ -60,7 +60,7 @@ public sealed class RegionUiTests
     public void EditOverlayUsesSharedActivationPolicyToPreserveSavedRegion()
     {
         var source = ReadRegionSectionSource();
-        var methodIndex = source.IndexOf("private static void EnableRegionForEditing(", StringComparison.Ordinal);
+        var methodIndex = source.IndexOf("internal static void EnableRegionForEditing(", StringComparison.Ordinal);
 
         Assert.True(methodIndex >= 0);
         var methodSnippet = source.Substring(methodIndex, Math.Min(450, source.Length - methodIndex));

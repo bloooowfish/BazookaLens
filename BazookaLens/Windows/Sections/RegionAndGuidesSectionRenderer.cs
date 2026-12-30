@@ -484,7 +484,7 @@ internal static class RegionAndGuidesSectionRenderer
         regionOverlayWindow.CloseEditor();
     }
 
-    private static void EnableRegionForEditing(
+    internal static void EnableRegionForEditing(
         Configuration configuration,
         CaptureDraftState draftState,
         int viewportWidth,
