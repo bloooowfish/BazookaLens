@@ -3,12 +3,21 @@ using Dalamud.Plugin.Services;
 
 namespace BazookaLens.UI;
 
+internal enum HotkeyAction
+{
+    None,
+    StartCapture,
+    CancelCapture,
+}
+
 internal sealed class HotkeyService
 {
     private readonly IKeyState keyState;
     private readonly Func<KeyboardShortcut?> shortcutProvider;
     private readonly Func<bool> canTrigger;
     private readonly Func<Task> triggerAsync;
+    private readonly Func<bool>? isCapturingProvider;
+    private readonly Func<bool>? onCancelCapture;
     private KeyboardShortcut? previousShortcut;
     private bool wasPressed;
 
@@ -17,11 +26,24 @@ internal sealed class HotkeyService
         Func<KeyboardShortcut?> shortcutProvider,
         Func<bool> canTrigger,
         Func<Task> triggerAsync)
+        : this(keyState, shortcutProvider, canTrigger, triggerAsync, isCapturingProvider: null, onCancelCapture: null)
+    {
+    }
+
+    public HotkeyService(
+        IKeyState keyState,
+        Func<KeyboardShortcut?> shortcutProvider,
+        Func<bool> canTrigger,
+        Func<Task> triggerAsync,
+        Func<bool>? isCapturingProvider,
+        Func<bool>? onCancelCapture)
     {
         this.keyState = keyState;
         this.shortcutProvider = shortcutProvider;
         this.canTrigger = canTrigger;
         this.triggerAsync = triggerAsync;
+        this.isCapturingProvider = isCapturingProvider;
+        this.onCancelCapture = onCancelCapture;
     }
 
     public static bool IsPressed(KeyboardShortcut? shortcut, IReadOnlyCollection<VirtualKey> pressedKeys)
@@ -82,17 +104,50 @@ internal sealed class HotkeyService
             && canTrigger;
     }
 
+    public static HotkeyAction DecideAction(
+        KeyboardShortcut? currentShortcut,
+        KeyboardShortcut? previousShortcut,
+        bool pressed,
+        bool wasPressed,
+        bool isCapturing,
+        bool canTrigger)
+    {
+        if (currentShortcut is null
+            || !SameShortcut(currentShortcut, previousShortcut)
+            || !pressed
+            || wasPressed)
+        {
+            return HotkeyAction.None;
+        }
+
+        if (isCapturing)
+            return HotkeyAction.CancelCapture;
+
+        return canTrigger ? HotkeyAction.StartCapture : HotkeyAction.None;
+    }
+
     public void OnFrameworkUpdate(IFramework framework)
     {
         var shortcut = this.shortcutProvider();
         var pressed = shortcut is not null && this.IsPressed(shortcut);
-        var canTriggerNow = pressed
-            && !this.wasPressed
-            && SameShortcut(shortcut, this.previousShortcut)
-            && this.canTrigger();
+        var isCapturing = this.isCapturingProvider?.Invoke() == true;
+        var action = DecideAction(
+            shortcut,
+            this.previousShortcut,
+            pressed,
+            this.wasPressed,
+            isCapturing,
+            canTrigger: !isCapturing && this.canTrigger());
 
-        if (ShouldTrigger(shortcut, this.previousShortcut, pressed, this.wasPressed, canTriggerNow))
-            _ = this.triggerAsync();
+        switch (action)
+        {
+            case HotkeyAction.CancelCapture:
+                _ = this.onCancelCapture?.Invoke();
+                break;
+            case HotkeyAction.StartCapture:
+                _ = this.triggerAsync();
+                break;
+        }
 
         this.wasPressed = pressed;
         this.previousShortcut = shortcut;

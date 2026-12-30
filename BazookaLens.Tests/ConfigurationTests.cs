@@ -1,4 +1,5 @@
 using BazookaLens.Capture;
+using BazookaLens.Diagnostics;
 using BazookaLens.UI;
 using Dalamud.Game.ClientState.Keys;
 using System.Text.Json;
@@ -15,10 +16,14 @@ public sealed class ConfigurationTests
         Assert.Equal(0, config.Version);
         Assert.Equal(2.0, config.Scale);
         Assert.Equal(0, config.ExtraWaitFrames);
+        Assert.Equal(ReShadeWaitPolicy.Auto, config.WaitPolicy);
         Assert.False(config.RegionEnabled);
         Assert.Null(config.Region);
         Assert.Null(config.SaveDirectory);
         Assert.Equal(CaptureImageFormat.Png, config.ImageFormat);
+        Assert.Equal(92, config.JpegQuality);
+        Assert.Equal(2048, config.ShareJpgMaxEdge);
+        Assert.False(config.AutoCopyFileOnCapture);
         Assert.Null(config.Shortcut);
         Assert.Equal(GuideMode.RuleOfThirds, config.GuideMode);
         Assert.Equal(3, config.GridRows);
@@ -68,10 +73,14 @@ public sealed class ConfigurationTests
         {
             Scale = 1.5,
             ExtraWaitFrames = 37,
+            WaitPolicy = ReShadeWaitPolicy.Long,
             RegionEnabled = true,
             Region = new(10, 20, 300, 200),
             SaveDirectory = @"D:\shots",
-            ImageFormat = CaptureImageFormat.Bmp,
+            ImageFormat = CaptureImageFormat.Jpeg,
+            JpegQuality = 96,
+            ShareJpgMaxEdge = 4096,
+            AutoCopyFileOnCapture = true,
             Shortcut = new KeyboardShortcut([VirtualKey.CONTROL, VirtualKey.F12]),
             GuideMode = GuideMode.Grid,
             GridRows = 4,
@@ -87,10 +96,14 @@ public sealed class ConfigurationTests
 
         Assert.Equal(config.Scale, roundTrip.Scale);
         Assert.Equal(config.ExtraWaitFrames, roundTrip.ExtraWaitFrames);
+        Assert.Equal(config.WaitPolicy, roundTrip.WaitPolicy);
         Assert.Equal(config.RegionEnabled, roundTrip.RegionEnabled);
         Assert.Equal(config.Region, roundTrip.Region);
         Assert.Equal(config.SaveDirectory, roundTrip.SaveDirectory);
         Assert.Equal(config.ImageFormat, roundTrip.ImageFormat);
+        Assert.Equal(config.JpegQuality, roundTrip.JpegQuality);
+        Assert.Equal(config.ShareJpgMaxEdge, roundTrip.ShareJpgMaxEdge);
+        Assert.Equal(config.AutoCopyFileOnCapture, roundTrip.AutoCopyFileOnCapture);
         Assert.NotNull(roundTrip.Shortcut);
         Assert.Equal(config.Shortcut.Keys, roundTrip.Shortcut.Keys);
         Assert.Equal(config.GuideMode, roundTrip.GuideMode);
@@ -110,5 +123,40 @@ public sealed class ConfigurationTests
         var config = new Configuration { ExtraWaitFrames = input };
         config.Sanitize();
         Assert.Equal(expected, config.ExtraWaitFrames);
+    }
+
+    [Theory]
+    [InlineData(0, 80)]
+    [InlineData(79, 80)]
+    [InlineData(80, 80)]
+    [InlineData(92, 92)]
+    [InlineData(100, 100)]
+    [InlineData(150, 100)]
+    public void JpegQualityIsClampedBetween80And100(int input, int expected)
+    {
+        var config = new Configuration { JpegQuality = input };
+        config.Sanitize();
+        Assert.Equal(expected, config.JpegQuality);
+    }
+
+    [Theory]
+    [InlineData(1024, 2048)]
+    [InlineData(2048, 2048)]
+    [InlineData(3000, 2048)]
+    [InlineData(4096, 4096)]
+    [InlineData(8192, 2048)]
+    public void ShareJpgMaxEdgeOnlyAllows2048Or4096(int input, int expected)
+    {
+        var config = new Configuration { ShareJpgMaxEdge = input };
+        config.Sanitize();
+        Assert.Equal(expected, config.ShareJpgMaxEdge);
+    }
+
+    [Fact]
+    public void SanitizeResetsInvalidWaitPolicyToAuto()
+    {
+        var config = new Configuration { WaitPolicy = (ReShadeWaitPolicy)99 };
+        config.Sanitize();
+        Assert.Equal(ReShadeWaitPolicy.Auto, config.WaitPolicy);
     }
 }

@@ -37,17 +37,21 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
     private static readonly Vector4 ToastSuccessColor = new(0.28f, 0.86f, 0.54f, 1f);
     private static readonly Vector4 ToastWarningColor = new(0.98f, 0.72f, 0.24f, 1f);
     private static readonly Vector4 ToastErrorColor = new(0.96f, 0.34f, 0.34f, 1f);
+    private static readonly Vector4 ToastInfoColor = new(0.42f, 0.78f, 0.96f, 1f);
+    private static readonly Vector4 CancelHintColor = new(0.62f, 0.70f, 0.80f, 0.90f);
 
     private readonly CaptureProgressState progressState;
     private readonly Func<bool> showProgressHud;
     private readonly Func<bool> showShutterFlash;
     private readonly Func<bool> showCompletionToast;
+    private readonly Func<string?>? cancelShortcutLabelProvider;
 
     public CaptureFeedbackOverlayWindow(
         CaptureProgressState progressState,
         Func<bool> showProgressHud,
         Func<bool> showShutterFlash,
-        Func<bool> showCompletionToast)
+        Func<bool> showCompletionToast,
+        Func<string?>? cancelShortcutLabelProvider = null)
         : base(
             "Bazooka Lens Capture Feedback###BazookaLensCaptureFeedback",
             ImGuiWindowFlags.NoDecoration |
@@ -67,6 +71,7 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
         this.showProgressHud = showProgressHud ?? throw new ArgumentNullException(nameof(showProgressHud));
         this.showShutterFlash = showShutterFlash ?? throw new ArgumentNullException(nameof(showShutterFlash));
         this.showCompletionToast = showCompletionToast ?? throw new ArgumentNullException(nameof(showCompletionToast));
+        this.cancelShortcutLabelProvider = cancelShortcutLabelProvider;
 
         this.ShowCloseButton = false;
         this.RespectCloseHotkey = false;
@@ -131,7 +136,8 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
 
         if (this.showProgressHud() && snapshot.IsActive)
         {
-            DrawProgressHud(drawList, viewportPos, viewportSize, snapshot, now, hudScale);
+            var cancelHint = FormatCancelHint(snapshot.Stage, this.cancelShortcutLabelProvider?.Invoke());
+            DrawProgressHud(drawList, viewportPos, viewportSize, snapshot, now, hudScale, cancelHint);
             return;
         }
 
@@ -296,6 +302,21 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
         }
     }
 
+    internal static string? FormatCancelHint(CaptureProgressStage stage, string? shortcutLabel)
+    {
+        if (string.IsNullOrWhiteSpace(shortcutLabel))
+            return null;
+
+        return stage is CaptureProgressStage.Idle
+            or CaptureProgressStage.ResizingTarget
+            or CaptureProgressStage.WaitingForReShadeReload
+            or CaptureProgressStage.WaitingForDofFocus
+            or CaptureProgressStage.WaitingForFallbackFrames
+            or CaptureProgressStage.WaitingForExtraFrames
+            ? $"Press {shortcutLabel.Trim()} again to cancel"
+            : null;
+    }
+
     private static bool IsToastActive(CaptureToastNotification? toast, DateTimeOffset nowUtc)
     {
         if (toast is null || toast.Duration <= TimeSpan.Zero)
@@ -337,7 +358,8 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
         Vector2 viewportSize,
         CaptureProgressSnapshot snapshot,
         DateTimeOffset nowUtc,
-        float hudScale)
+        float hudScale,
+        string? cancelHint = null)
     {
         var headline = FormatProgressHeadline(snapshot, nowUtc);
         var subtext = FormatProgressSubtext(snapshot);
@@ -360,24 +382,30 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
 
             var headlineSize = MeasureText(headline, wrapWidth);
             var subtextSize = subtext is not null ? MeasureText(subtext, wrapWidth) : Vector2.Zero;
-            var desiredWidth = MathF.Ceiling(Math.Max(headlineSize.X, subtextSize.X)) + (4f * hudScale);
+            var cancelHintSize = cancelHint is not null ? MeasureText(cancelHint, wrapWidth) : Vector2.Zero;
+            var desiredWidth = MathF.Ceiling(Math.Max(headlineSize.X, Math.Max(subtextSize.X, cancelHintSize.X))) + (4f * hudScale);
             var contentWidth = Math.Clamp(desiredWidth, minContentWidth, maxContentWidth);
             if (contentWidth < wrapWidth)
             {
                 headlineSize = MeasureText(headline, contentWidth);
                 subtextSize = subtext is not null ? MeasureText(subtext, contentWidth) : Vector2.Zero;
+                cancelHintSize = cancelHint is not null ? MeasureText(cancelHint, contentWidth) : Vector2.Zero;
             }
 
             var headlineHeight = MathF.Ceiling(headlineSize.Y);
             var subtextHeight = subtext is not null ? MathF.Ceiling(subtextSize.Y) : 0f;
+            var cancelHintHeight = cancelHint is not null ? MathF.Ceiling(cancelHintSize.Y) : 0f;
             var pillWidth = contentWidth + (scaledPadding.X * 2f);
 
             var gapAfterHeadline = 6f * hudScale;
             var gapAfterProgressBar = 6f * hudScale;
+            var gapBeforeCancelHint = 4f * hudScale;
             var bottomSafetyMargin = 2f * hudScale;
             var pillHeight = (scaledPadding.Y * 2f) + headlineHeight + gapAfterHeadline + scaledBarHeight + bottomSafetyMargin;
             if (subtext is not null)
                 pillHeight += gapAfterProgressBar + subtextHeight;
+            if (cancelHint is not null)
+                pillHeight += (subtext is not null ? gapBeforeCancelHint : gapAfterProgressBar) + cancelHintHeight;
 
             var pillMin = new Vector2(
                 viewportPos.X + ((viewportSize.X - pillWidth) * 0.5f),
@@ -401,6 +429,14 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
             {
                 cursor.Y += scaledBarHeight + gapAfterProgressBar;
                 drawList.AddText(font, fontSize, cursor, ImGui.GetColorU32(SubtextColor), subtext, contentWidth);
+            }
+
+            if (cancelHint is not null)
+            {
+                cursor.Y += subtext is not null
+                    ? subtextHeight + gapBeforeCancelHint
+                    : scaledBarHeight + gapAfterProgressBar;
+                drawList.AddText(font, fontSize, cursor, ImGui.GetColorU32(CancelHintColor), cancelHint, contentWidth);
             }
 
             drawList.PopClipRect();
@@ -464,6 +500,7 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
             CaptureToastKind.Success => ToastSuccessColor,
             CaptureToastKind.Warning => ToastWarningColor,
             CaptureToastKind.Error => ToastErrorColor,
+            CaptureToastKind.Info => ToastInfoColor,
             _ => ToastSuccessColor,
         };
 

@@ -9,6 +9,9 @@ namespace BazookaLens.Diagnostics;
 // Unknown layouts use a conservative frame budget without calling virtual methods.
 internal static unsafe class ReShadeRuntimeDofReader
 {
+    private const int MaxCollectedTechniques = 256;
+    private const string OverflowTechniqueSentinel = "<overflow>";
+
     public static bool Supports(Version? version) => version is { Major: 6, Minor: >= 0 and <= 8 };
 
     public static bool MatchesWindow(nint runtime, nint window) => window == 0 ||
@@ -30,7 +33,7 @@ internal static unsafe class ReShadeRuntimeDofReader
         if (enumeration.Error is not null)
             throw new InvalidOperationException("Could not enumerate active ReShade techniques.", enumeration.Error);
         if (!enumeration.HasTechniques)
-            return new(true, true, []);
+            return new(true, true, [], []);
 
         var effects = new List<ReShadeDofState>();
         foreach (var group in enumeration.Dofs.GroupBy(t => (t.File, t.Name)))
@@ -58,14 +61,18 @@ internal static unsafe class ReShadeRuntimeDofReader
                 }
             }
         }
-        return new(true, false, effects.ToArray());
+        if (enumeration.EnabledTechniquesOverflowed)
+            enumeration.EnabledTechniques.Add(OverflowTechniqueSentinel);
+        return new(true, false, effects.ToArray(), enumeration.EnabledTechniques.ToArray());
     }
 
     private sealed class Enumeration
     {
         public bool HasTechniques;
+        public bool EnabledTechniquesOverflowed;
         public Exception? Error;
         public readonly List<(ulong Handle, string Name, string File, bool Enabled)> Dofs = [];
+        public readonly List<string> EnabledTechniques = [];
     }
 
     [UnmanagedCallersOnly]
@@ -76,11 +83,31 @@ internal static unsafe class ReShadeRuntimeDofReader
         {
             result.HasTechniques = true;
             // get_technique_name truncates and terminates the supplied buffer.
-            byte* bytes = stackalloc byte[32];
-            nuint length = 32;
+            byte* bytes = stackalloc byte[128];
+            nuint length = 128;
             var table = *(nint**)runtime;
             ((delegate* unmanaged<nint, ulong, byte*, nuint*, void>)table[49])(runtime, technique, bytes, &length);
-            var name = new ReadOnlySpan<byte>(bytes, checked((int)length));
+            var safeLength = (int)Math.Min(length, 128);
+            var name = new ReadOnlySpan<byte>(bytes, safeLength);
+            var nullIndex = name.IndexOf((byte)0);
+            if (nullIndex >= 0)
+                name = name[..nullIndex];
+
+            var enabled = ((delegate* unmanaged<nint, ulong, byte>)table[55])(runtime, technique) != 0;
+            if (enabled)
+            {
+                if (result.EnabledTechniques.Count < MaxCollectedTechniques)
+                {
+                    var techniqueName = Encoding.UTF8.GetString(name);
+                    if (!string.IsNullOrWhiteSpace(techniqueName))
+                        result.EnabledTechniques.Add(techniqueName);
+                }
+                else
+                {
+                    result.EnabledTechniquesOverflowed = true;
+                }
+            }
+
             string kind;
             if (name.SequenceEqual("ADOF"u8))
                 kind = "ADOF";
@@ -96,7 +123,6 @@ internal static unsafe class ReShadeRuntimeDofReader
             var file = new byte[size];
             fixed (byte* buffer = file)
                 getFile(runtime, technique, buffer, &size);
-            var enabled = ((delegate* unmanaged<nint, ulong, byte>)table[55])(runtime, technique) != 0;
             result.Dofs.Add((technique, kind, Encoding.UTF8.GetString(file, 0, checked((int)size)), enabled));
         }
         catch (Exception ex) { result.Error = ex; } // Never unwind through the native callback.

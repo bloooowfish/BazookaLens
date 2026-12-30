@@ -289,6 +289,22 @@ public sealed class KeyboardShortcutTests
             canTrigger: true));
     }
 
+    [Fact]
+    public void HotkeyServiceCancelsOnFreshPressWhileCapturingAndIgnoresHeldPress()
+    {
+        var shortcut = ShortcutApi.Create(Control, P);
+        var sameShortcut = ShortcutApi.Create(LeftControl, P);
+
+        // Fresh press while idle -> StartCapture.
+        Assert.Equal("StartCapture", ShortcutApi.DecideAction(shortcut, sameShortcut, pressed: true, wasPressed: false, isCapturing: false, canTrigger: true));
+        // Still holding shortcut after capture started -> None (debounced).
+        Assert.Equal("None", ShortcutApi.DecideAction(shortcut, sameShortcut, pressed: true, wasPressed: true, isCapturing: true, canTrigger: false));
+        // Released then pressed again while capturing (even with canTrigger == false because UI is suppressed) -> CancelCapture.
+        Assert.Equal("CancelCapture", ShortcutApi.DecideAction(shortcut, sameShortcut, pressed: true, wasPressed: false, isCapturing: true, canTrigger: false));
+        // Shortcut changed while capturing -> None.
+        Assert.Equal("None", ShortcutApi.DecideAction(shortcut, null, pressed: true, wasPressed: false, isCapturing: true, canTrigger: false));
+    }
+
     public static TheoryData<int> ClearKeys => new()
     {
         Backspace,
@@ -373,6 +389,18 @@ public sealed class KeyboardShortcutTests
         {
             var method = HotkeyServiceType.GetMethod("ShouldTrigger")!;
             return (bool)method.Invoke(null, [currentShortcut, previousShortcut, pressed, wasPressed, canTrigger])!;
+        }
+
+        public static string DecideAction(
+            object? currentShortcut,
+            object? previousShortcut,
+            bool pressed,
+            bool wasPressed,
+            bool isCapturing,
+            bool canTrigger)
+        {
+            var method = HotkeyServiceType.GetMethod("DecideAction")!;
+            return method.Invoke(null, [currentShortcut, previousShortcut, pressed, wasPressed, isCapturing, canTrigger])!.ToString()!;
         }
 
         public static bool BoolProperty(object target, string propertyName)

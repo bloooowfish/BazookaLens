@@ -261,6 +261,64 @@ public sealed class ReShadeEventBridgeTests
         Assert.Equal(ReShadeUiMode.DetectedIdle, bridge.GetUiStatus().Mode);
     }
 
+    [Fact]
+    public void ResolveUiStatusCoversAllSixReShadeUiModesAccurately()
+    {
+        var viewportOnly = ReShadeEventBridge.ResolveUiStatus(false, false, false, null, null, null);
+        Assert.Equal(ReShadeUiMode.ViewportOnly, viewportOnly.Mode);
+        Assert.Equal("Capture: Viewport", viewportOnly.ShortLabel);
+
+        var detectedIdle = ReShadeEventBridge.ResolveUiStatus(false, true, false, null, null, null);
+        Assert.Equal(ReShadeUiMode.DetectedIdle, detectedIdle.Mode);
+        Assert.Equal("ReShade: Ready", detectedIdle.ShortLabel);
+
+        var dofActive = ReShadeEventBridge.ResolveUiStatus(true, true, true, true, "ADOF", 4);
+        Assert.Equal(ReShadeUiMode.PostEffectsDofActive, dofActive.Mode);
+        Assert.Equal("ReShade: ADOF", dofActive.ShortLabel);
+        Assert.Contains("4 active technique", dofActive.DetailTooltip, StringComparison.Ordinal);
+
+        var cinematicDof = ReShadeEventBridge.ResolveUiStatus(true, true, true, true, "CinematicDOF", 2);
+        Assert.Equal(ReShadeUiMode.PostEffectsDofActive, cinematicDof.Mode);
+        Assert.Equal("ReShade: CinematicDOF", cinematicDof.ShortLabel);
+
+        var noDof = ReShadeEventBridge.ResolveUiStatus(true, true, true, true, null, 3);
+        Assert.Equal(ReShadeUiMode.PostEffectsNoDof, noDof.Mode);
+        Assert.Equal("ReShade: Active (No DOF)", noDof.ShortLabel);
+
+        var disabled = ReShadeEventBridge.ResolveUiStatus(true, true, true, false, "ADOF", 4);
+        Assert.Equal(ReShadeUiMode.PostEffectsDisabled, disabled.Mode);
+        Assert.Equal("ReShade: Effects Off", disabled.ShortLabel);
+
+        var fallback = ReShadeEventBridge.ResolveUiStatus(true, true, false, null, null, null);
+        Assert.Equal(ReShadeUiMode.PostEffectsFallback, fallback.Mode);
+        Assert.Equal("ReShade: Fallback", fallback.ShortLabel);
+    }
+
+    [Fact]
+    public async Task RefreshDiagnosticsUpdatesSnapshotForInactiveBridge()
+    {
+        var detected = false;
+        var probe = new ReShadeExportProbe(
+            () => Volatile.Read(ref detected) ? [CreateReShadeCandidate()] : [],
+            (_, exportName) => IsRequiredExport(exportName) ? (nint)0x2000 : nint.Zero,
+            (_, _) => { });
+
+        using var bridge = new ReShadeEventBridge(probe);
+
+        var before = bridge.GetDiagnosticsSnapshot();
+        Assert.False(before.BridgeActive);
+        Assert.False(before.RuntimeDetected);
+        Assert.Equal(ReShadeUiMode.ViewportOnly, before.UiStatus.Mode);
+
+        Volatile.Write(ref detected, true);
+        await bridge.RefreshDiagnosticsAsync();
+
+        var after = bridge.GetDiagnosticsSnapshot();
+        Assert.False(after.BridgeActive);
+        Assert.True(after.RuntimeDetected);
+        Assert.Equal(ReShadeUiMode.DetectedIdle, after.UiStatus.Mode);
+    }
+
     private static ReShadeModuleCandidate CreateReShadeCandidate()
         => new(
             "dxgi.dll",

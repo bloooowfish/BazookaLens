@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -51,6 +52,10 @@ public sealed class Plugin : IDalamudPlugin
 
     private readonly CancellationTokenSource unloadCts = new();
     private readonly WindowSystem windowSystem = new("BazookaLens");
+    private readonly RuntimeStatusService statusService;
+    private readonly ResizeProbeService resizeProbeService;
+    private readonly ViewportCaptureService viewportCaptureService;
+    private readonly AsyncCaptureSaveQueue saveQueue;
     private readonly ReShadeEventBridge reShadeEventBridge;
     private readonly CaptureCoordinator captureCoordinator;
     private readonly CommandRouter commandRouter;
@@ -68,6 +73,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly FramingPreviewOverlayWindow framingPreviewOverlayWindow;
     private readonly ShortcutCaptureOverlayWindow shortcutCaptureOverlayWindow;
     private readonly CaptureFeedbackOverlayWindow captureFeedbackOverlayWindow;
+    private volatile bool disposing;
 
     public Plugin()
     {
@@ -94,24 +100,32 @@ public sealed class Plugin : IDalamudPlugin
             PluginInterface.ConfigDirectory.FullName,
             PluginInterface.AssemblyLocation.FullName);
 
-        var statusService = new RuntimeStatusService();
+        this.statusService = new RuntimeStatusService();
         var reShadeExportProbe = new ReShadeExportProbe();
         this.reShadeEventBridge = new ReShadeEventBridge(reShadeExportProbe);
-        var resizeProbeService = new ResizeProbeService();
+        this.resizeProbeService = new ResizeProbeService();
         this.captureSettingsProvider = new CaptureSettingsProvider(this.configuration);
         this.pathService = new CapturePathService(() => this.captureSettingsProvider.ConfiguredSaveDirectory);
         var encoderService = new ImageEncoderService(() => this.configuration.ImageFormat);
-        var viewportCaptureService = new ViewportCaptureService(encoderService, this.pathService);
+        this.viewportCaptureService = new ViewportCaptureService(encoderService, this.pathService);
         var uiVisibilityController = new UiVisibilityController();
 
+        this.saveQueue = new AsyncCaptureSaveQueue(
+            this.SaveQueuedJobAsync,
+            () => Path.Combine(PluginInterface.ConfigDirectory.FullName, "Screenshots"),
+            this.OnAsyncSaveCompleted);
+
         this.captureCoordinator = new CaptureCoordinator(
-            viewportCaptureService,
+            this.viewportCaptureService,
             uiVisibilityController,
-            resizeProbeService,
+            this.resizeProbeService,
             this.reShadeEventBridge,
             progressState: this.captureProgressState,
             onShutterCaptured: () => this.shutterSoundService.PlayIfEnabled(this.configuration.EnableShutterSound),
-            isProgressHudEnabled: () => this.configuration.ShowCaptureProgressHud);
+            isProgressHudEnabled: () => this.configuration.ShowCaptureProgressHud,
+            saveQueue: this.saveQueue,
+            jpegQualityProvider: () => this.configuration.JpegQuality,
+            autoCopyFileProvider: () => this.configuration.AutoCopyFileOnCapture);
         this.regionOverlayWindow = new RegionOverlayWindow(this.configuration, this.ownUiSuppressionController);
         this.framingPreviewOverlayWindow = new FramingPreviewOverlayWindow(
             this.configuration,
@@ -124,7 +138,8 @@ public sealed class Plugin : IDalamudPlugin
             this.captureUiState,
             closeRegionEditorForCapture: this.regionOverlayWindow.CloseEditorForCapture,
             progressState: this.captureProgressState,
-            enterFeedbackVisibilityScope: () => UiBuilderVisibilityPolicy.EnterCaptureFeedbackVisibilityScope(PluginInterface.UiBuilder));
+            enterFeedbackVisibilityScope: () => UiBuilderVisibilityPolicy.EnterCaptureFeedbackVisibilityScope(PluginInterface.UiBuilder),
+            isSaveQueueFull: () => this.saveQueue.IsFull);
         this.shortcutCaptureOverlayWindow = new ShortcutCaptureOverlayWindow(
             this.configuration,
             this.ownUiSuppressionController,
@@ -133,7 +148,8 @@ public sealed class Plugin : IDalamudPlugin
             this.captureProgressState,
             () => this.configuration.ShowCaptureProgressHud,
             () => this.configuration.EnableShutterFlash,
-            () => this.configuration.ShowCompletionToast);
+            () => this.configuration.ShowCompletionToast,
+            cancelShortcutLabelProvider: () => this.configuration.Shortcut?.ToString());
         this.mainWindow = new BazookaLensWindow(
             this.configuration,
             this.RunGuiCaptureAsync,
@@ -143,7 +159,18 @@ public sealed class Plugin : IDalamudPlugin
             this.shortcutCaptureOverlayWindow,
             this.framingPreviewOverlayWindow,
             () => this.reShadeEventBridge.GetUiStatus(),
-            testShutterSound: () => this.shutterSoundService.TryPlayNativeShutterSound());
+            testShutterSound: () => this.shutterSoundService.TryPlayNativeShutterSound(),
+            cancelCapture: this.captureRequestService.TryCancelCurrentCapture,
+            pendingSaveCountProvider: () => this.saveQueue.PendingCount,
+            isSaveQueueFullProvider: () => this.saveQueue.IsFull,
+            currentSavingFileProvider: () => this.saveQueue.CurrentSavingFileName,
+            copyFileToClipboard: this.CopyCapturedFileToClipboard,
+            exportShareJpgAsync: this.ExportShareJpgAsync,
+            diagnosticsSnapshotProvider: () => this.reShadeEventBridge.GetDiagnosticsSnapshot(),
+            refreshReShadeAsync: this.RefreshReShadeDiagnosticsAsync,
+            restoreDisplayAsync: this.RestoreDisplayFromUiAsync,
+            restoreUiAsync: this.RestoreUiFromUiAsync,
+            buildDiagnosticReport: this.BuildDiagnosticReport);
 
         this.windowSystem.AddWindow(this.mainWindow);
         this.windowSystem.AddWindow(this.shortcutCaptureOverlayWindow);
@@ -161,15 +188,19 @@ public sealed class Plugin : IDalamudPlugin
         this.hotkeyService = new HotkeyService(
             KeyState,
             () => this.configuration.Shortcut,
-            () => this.captureUiState.CanTriggerInteractiveCapture && !this.ownUiSuppressionController.IsSuppressed,
-            this.RunHotkeyCaptureAsync);
+            () => this.captureUiState.CanTriggerInteractiveCapture
+                && !this.ownUiSuppressionController.IsSuppressed
+                && !this.saveQueue.IsFull,
+            this.RunHotkeyCaptureAsync,
+            isCapturingProvider: () => this.captureUiState.IsCapturing,
+            onCancelCapture: this.captureRequestService.TryCancelCurrentCapture);
         Framework.Update += this.hotkeyService.OnFrameworkUpdate;
 
         this.commandRouter = new CommandRouter(
-            statusService,
+            this.statusService,
             reShadeExportProbe,
             this.reShadeEventBridge,
-            resizeProbeService,
+            this.resizeProbeService,
             this.captureCoordinator,
             this.pathService,
             this.unloadCts.Token,
@@ -191,6 +222,183 @@ public sealed class Plugin : IDalamudPlugin
 
     private void OpenMainUi() => this.mainWindow.IsOpen = true;
 
+    private async Task<string> SaveQueuedJobAsync(CaptureSaveJob job, CancellationToken cancellationToken)
+    {
+        var savedPath = await this.viewportCaptureService
+            .SaveRawFrameAsync(job.Frame, job.PreparedSave, job.JpegQuality, cancellationToken)
+            .ConfigureAwait(false);
+        if (job.AutoCopyFile && !ClipboardService.TryCopyFileToClipboard(savedPath, out var clipError))
+            Log.Warning("Auto-copy captured file to clipboard failed: {Error}", clipError ?? "<unknown>");
+        return savedPath;
+    }
+
+    private void OnAsyncSaveCompleted(CaptureSaveCompletion completion)
+    {
+        if (this.disposing)
+            return;
+
+        if (completion.Succeeded)
+        {
+            var result = new CaptureResult(
+                completion.OutputPath,
+                completion.Recovery,
+                completion.CaptureSource,
+                completion.OutputWidth,
+                completion.OutputHeight,
+                QueuedForSave: false);
+            this.captureUiState.RecordSuccess(result);
+
+            var hasWarning = completion.UsedFallbackDirectory || completion.Recovery.HasWarnings;
+            var title = completion.UsedFallbackDirectory
+                ? "Saved to fallback folder"
+                : completion.Recovery.HasWarnings
+                    ? "Saved with recovery warning"
+                    : completion.OutputWidth > 0 && completion.OutputHeight > 0
+                        ? $"Saved {completion.OutputWidth}x{completion.OutputHeight}"
+                        : "Screenshot saved";
+            var detail = completion.UsedFallbackDirectory
+                ? $"{result.Message} (Saved to default screenshot folder.)"
+                : result.Message;
+
+            this.captureProgressState.ShowToast(
+                hasWarning ? CaptureToastKind.Warning : CaptureToastKind.Success,
+                title,
+                detail);
+            ChatGui.Print($"Bazooka Lens: {detail}");
+            Log.Information(
+                "Async capture saved: Path={Path}, UsedFallback={UsedFallback}, Size={Width}x{Height}",
+                completion.OutputPath,
+                completion.UsedFallbackDirectory,
+                completion.OutputWidth,
+                completion.OutputHeight);
+            return;
+        }
+
+        var error = completion.ErrorMessage ?? "Failed to save screenshot.";
+        this.captureUiState.RecordFailure(error);
+        this.captureProgressState.ShowToast(
+            CaptureToastKind.Error,
+            "Save failed",
+            error,
+            TimeSpan.FromSeconds(5));
+        ChatGui.PrintError($"Bazooka Lens save failed: {error}");
+        Log.Error("Async capture save failed: {Error}", error);
+    }
+
+    private (bool Ok, string? Error) CopyCapturedFileToClipboard(string filePath)
+    {
+        var ok = ClipboardService.TryCopyFileToClipboard(filePath, out var error);
+        if (ok)
+        {
+            this.captureProgressState.ShowToast(
+                CaptureToastKind.Info,
+                "Copied to clipboard",
+                Path.GetFileName(filePath));
+        }
+        else
+        {
+            Log.Warning("Copy file to clipboard failed: {Error}", error ?? "<unknown>");
+        }
+
+        return (ok, error);
+    }
+
+    private async Task<(bool Ok, string? SharePath, string? Error)> ExportShareJpgAsync(string sourcePath)
+    {
+        try
+        {
+            var sharePath = await this.viewportCaptureService
+                .ExportShareJpgAsync(
+                    sourcePath,
+                    this.configuration.ShareJpgMaxEdge,
+                    Configuration.DefaultJpegQuality,
+                    this.unloadCts.Token)
+                .ConfigureAwait(false);
+            var copied = ClipboardService.TryCopyImageFileToClipboard(sharePath, out var clipError);
+            if (!copied)
+            {
+                Log.Warning("Share JPG saved, but image clipboard copy failed: {Error}", clipError ?? "<unknown>");
+                this.captureProgressState.ShowToast(
+                    CaptureToastKind.Warning,
+                    "Share JPG saved",
+                    $"Saved {Path.GetFileName(sharePath)}, clipboard copy failed: {clipError}");
+                return (true, sharePath, $"Saved, but clipboard copy failed: {clipError}");
+            }
+
+            this.captureProgressState.ShowToast(
+                CaptureToastKind.Success,
+                "Share JPG saved & copied",
+                Path.GetFileName(sharePath));
+            return (true, sharePath, null);
+        }
+        catch (OperationCanceledException) when (this.unloadCts.IsCancellationRequested)
+        {
+            return (false, null, "Canceled during plugin unload.");
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Share JPG export failed for {Path}", sourcePath);
+            this.captureProgressState.ShowToast(
+                CaptureToastKind.Error,
+                "Share JPG failed",
+                ex.Message,
+                TimeSpan.FromSeconds(5));
+            return (false, null, ex.Message);
+        }
+    }
+
+    private Task RefreshReShadeDiagnosticsAsync()
+    {
+        return this.reShadeEventBridge.RefreshDiagnosticsAsync();
+    }
+
+    private async Task RestoreDisplayFromUiAsync()
+    {
+        try
+        {
+            var status = await this.resizeProbeService
+                .RestoreDisplayModeAsync(new RestoreDisplayOptions(ForceWindowRefresh: false), this.unloadCts.Token)
+                .ConfigureAwait(false);
+            Log.Information("UI restore-display result:\n{Status}", status);
+            this.captureProgressState.ShowToast(
+                CaptureToastKind.Info,
+                "Display restored",
+                "Configured display mode restore completed.");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Log.Error(ex, "UI restore-display failed.");
+            this.captureProgressState.ShowToast(CaptureToastKind.Error, "Display restore failed", ex.Message, TimeSpan.FromSeconds(5));
+        }
+    }
+
+    private async Task RestoreUiFromUiAsync()
+    {
+        try
+        {
+            await this.captureCoordinator.RestoreUiAsync(this.unloadCts.Token).ConfigureAwait(false);
+            this.captureProgressState.ShowToast(
+                CaptureToastKind.Info,
+                "Game UI restored",
+                "Game UI visibility restored.");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Log.Error(ex, "UI restore-ui failed.");
+            this.captureProgressState.ShowToast(CaptureToastKind.Error, "UI restore failed", ex.Message, TimeSpan.FromSeconds(5));
+        }
+    }
+
+    private string BuildDiagnosticReport(int viewportWidth, int viewportHeight)
+    {
+        return this.statusService.BuildRedactedDiagnosticReport(
+            viewportWidth,
+            viewportHeight,
+            this.reShadeEventBridge.GetDiagnosticsSnapshot(),
+            this.configuration,
+            PluginInterface.Manifest.AssemblyVersion.ToString());
+    }
+
     private Task RunGuiCaptureAsync()
     {
         return this.RunConfiguredCaptureAsync("GUI", requireInteractiveAvailability: true);
@@ -208,8 +416,19 @@ public sealed class Plugin : IDalamudPlugin
             var output = await this.captureRequestService
                 .CaptureFromConfiguredSettingsAsync(null, requireInteractiveAvailability, this.unloadCts.Token)
                 .ConfigureAwait(false);
-            PluginServices.ChatGui.Print($"Bazooka Lens: {output.Message}");
-            PluginServices.Log.Information("{CaptureSource} capture saved: {Path}", source, output.OutputPath);
+            if (output.QueuedForSave)
+            {
+                PluginServices.Log.Information("{CaptureSource} capture queued for save: {Path}", source, output.OutputPath);
+            }
+            else
+            {
+                PluginServices.ChatGui.Print($"Bazooka Lens: {output.Message}");
+                PluginServices.Log.Information("{CaptureSource} capture saved: {Path}", source, output.OutputPath);
+            }
+        }
+        catch (CaptureUserCanceledException)
+        {
+            PluginServices.Log.Information("{CaptureSource} capture canceled by user.", source);
         }
         catch (OperationCanceledException) when (this.unloadCts.IsCancellationRequested)
         {
@@ -224,6 +443,7 @@ public sealed class Plugin : IDalamudPlugin
 
     public void Dispose()
     {
+        this.disposing = true;
         Log.Information("Bazooka Lens disposing: cancelling active operations.");
         this.captureCoordinator.RequestUnload();
         this.unloadCts.Cancel();
@@ -238,6 +458,17 @@ public sealed class Plugin : IDalamudPlugin
         this.framingPreviewOverlayWindow.Dispose();
         this.shortcutCaptureOverlayWindow.Dispose();
         this.captureFeedbackOverlayWindow.Dispose();
+
+        try
+        {
+            Log.Information("Draining pending background capture saves on unload (Pending={PendingCount}).", this.saveQueue.PendingCount);
+            this.saveQueue.DrainOnUnload(TimeSpan.FromSeconds(10));
+            this.saveQueue.Dispose();
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Best-effort capture save queue drain failed.");
+        }
 
         try
         {

@@ -262,4 +262,32 @@ public sealed class CaptureOutputSummaryTests
         Assert.Equal(1, summary.OutputHeight);
         Assert.False(summary.ExceedsDeviceLimit);
     }
+
+    [Fact]
+    public void ComputeSupportsJpegFormatWithoutBmpWarning()
+    {
+        var summary = CaptureOutputSummary.Compute(
+            viewportWidth: 3840,
+            viewportHeight: 2160,
+            regionEnabled: false,
+            configuredRegion: null,
+            scale: 2.0,
+            format: CaptureImageFormat.Jpeg);
+
+        Assert.Equal(CaptureImageFormat.Jpeg, summary.ImageFormat);
+        Assert.Equal(7680, summary.OutputWidth);
+        Assert.Equal(4320, summary.OutputHeight);
+        Assert.Null(summary.SizeWarning);
+
+        var over8k = CaptureOutputSummary.Compute(
+            viewportWidth: 3840,
+            viewportHeight: 2160,
+            regionEnabled: false,
+            configuredRegion: null,
+            scale: 2.5,
+            format: CaptureImageFormat.Jpeg);
+
+        Assert.NotNull(over8k.SizeWarning);
+        Assert.Contains(">8K", over8k.SizeWarning, StringComparison.Ordinal);
+    }
 }

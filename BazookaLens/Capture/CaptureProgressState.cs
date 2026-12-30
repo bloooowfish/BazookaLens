@@ -17,7 +17,7 @@ internal enum CaptureProgressStage
     SavingImage,
 }
 
-internal enum CaptureToastKind { Success, Warning, Error }
+internal enum CaptureToastKind { Success, Warning, Error, Info }
 
 internal sealed record CaptureToastNotification(
     CaptureToastKind Kind,

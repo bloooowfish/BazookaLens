@@ -6,6 +6,8 @@ internal sealed class CaptureUiState
 
     public string? LastError { get; private set; }
 
+    public string? LastInfoMessage { get; private set; }
+
     public bool IsCapturing { get; private set; }
 
     public bool IsShortcutRecording { get; set; }
@@ -33,6 +35,7 @@ internal sealed class CaptureUiState
         this.IsCapturing = true;
         this.LastResult = null;
         this.LastError = null;
+        this.LastInfoMessage = null;
         return new CaptureScope(this);
     }
 
@@ -40,12 +43,20 @@ internal sealed class CaptureUiState
     {
         this.LastResult = result;
         this.LastError = null;
+        this.LastInfoMessage = null;
     }
 
     public void RecordFailure(string errorMessage)
     {
         this.LastResult = null;
         this.LastError = errorMessage;
+        this.LastInfoMessage = null;
+    }
+
+    public void RecordCanceled(string message)
+    {
+        this.LastError = null;
+        this.LastInfoMessage = message;
     }
 
     private sealed class CaptureScope : IDisposable

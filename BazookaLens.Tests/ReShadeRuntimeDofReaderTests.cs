@@ -15,6 +15,7 @@ public sealed unsafe class ReShadeRuntimeDofReaderTests
         Assert.Collection(profile.Effects,
             adof => { Assert.Equal("ADOF", adof.Name); Assert.Equal(0.01f, adof.Blend, 5); Assert.Equal(2010ul, adof.FocusView); },
             cinematic => { Assert.Equal("CinematicDOF", cinematic.Name); Assert.Equal(0.2f, cinematic.Blend); Assert.Equal(2020ul, cinematic.FocusView); });
+        Assert.Equal(["ADOF", "CinematicDOF"], profile.ActiveTechniques);
         Assert.True(ReShadeRuntimeDofReader.MatchesWindow(runtime.Address, 123));
         Assert.False(ReShadeRuntimeDofReader.MatchesWindow(runtime.Address, 124));
         Assert.True(ReShadeRuntimeDofReader.EffectsEnabled(runtime.Address));
@@ -25,7 +26,26 @@ public sealed unsafe class ReShadeRuntimeDofReaderTests
     {
         using var runtime = new Runtime();
         runtime.State->Enabled = 0;
-        Assert.Empty(ReShadeRuntimeDofReader.Read(runtime.Address).Effects);
+        var profile = ReShadeRuntimeDofReader.Read(runtime.Address);
+        Assert.Empty(profile.Effects);
+        Assert.Empty(profile.ActiveTechniques);
+    }
+
+    [Fact]
+    public void CollectsEnabledNonDofTechniquesForStatelessClassification()
+    {
+        using var runtime = new Runtime();
+        runtime.State->NonDofMode = 1;
+        var statelessProfile = ReShadeRuntimeDofReader.Read(runtime.Address);
+        Assert.Empty(statelessProfile.Effects);
+        Assert.Equal(["Levels", "CAS"], statelessProfile.ActiveTechniques);
+        Assert.True(statelessProfile.AllTechniquesStateless);
+
+        runtime.State->NonDofMode = 2;
+        var temporalProfile = ReShadeRuntimeDofReader.Read(runtime.Address);
+        Assert.Empty(temporalProfile.Effects);
+        Assert.Equal(["Levels", "MXAO"], temporalProfile.ActiveTechniques);
+        Assert.False(temporalProfile.AllTechniquesStateless);
     }
 
     [Fact]
@@ -42,6 +62,7 @@ public sealed unsafe class ReShadeRuntimeDofReaderTests
         public byte Enabled;
         public byte Loading;
         public byte DuplicateMode;
+        public byte NonDofMode;
     }
 
     private sealed class Runtime : IDisposable
@@ -71,23 +92,54 @@ public sealed unsafe class ReShadeRuntimeDofReaderTests
 
     [UnmanagedCallersOnly] private static nint Window(nint runtime) => 123;
     [UnmanagedCallersOnly] private static byte EffectsEnabled(nint runtime) => 1;
-    [UnmanagedCallersOnly] private static byte Enabled(nint runtime, ulong handle) => handle == 1 && ((MockState*)runtime)->DuplicateMode == 1 ? (byte)0 : ((MockState*)runtime)->Enabled;
+    [UnmanagedCallersOnly]
+    private static byte Enabled(nint runtime, ulong handle)
+    {
+        var state = (MockState*)runtime;
+        if (state->NonDofMode != 0)
+            return handle == 12 ? (byte)0 : (byte)1;
+
+        return handle == 1 && state->DuplicateMode == 1 ? (byte)0 : state->Enabled;
+    }
     [UnmanagedCallersOnly] private static void Bool(nint runtime, ulong handle, byte* values, nuint count, nuint index) => *values = 1;
     [UnmanagedCallersOnly] private static void Float(nint runtime, ulong handle, float* values, nuint count, nuint index) => *values = handle == 101 ? 0.1f : 0.2f;
     [UnmanagedCallersOnly] private static void View(nint runtime, ulong handle, ulong* view, ulong* srgb) => *view = handle * 10;
     [UnmanagedCallersOnly]
     private static void Enumerate(nint runtime, byte* effect, delegate* unmanaged<nint, ulong, nint, void> callback, nint state)
     {
-        if (((MockState*)runtime)->Loading != 0)
+        var mock = (MockState*)runtime;
+        if (mock->Loading != 0)
             return;
+        if (mock->NonDofMode != 0)
+        {
+            callback(runtime, 10, state);
+            callback(runtime, 11, state);
+            callback(runtime, 12, state);
+            return;
+        }
         callback(runtime, 1, state);
         callback(runtime, 2, state);
-        if (((MockState*)runtime)->DuplicateMode != 0)
+        if (mock->DuplicateMode != 0)
             callback(runtime, 3, state);
     }
     [UnmanagedCallersOnly]
-    private static void Name(nint r, ulong handle, byte* value, nuint* size) =>
+    private static void Name(nint r, ulong handle, byte* value, nuint* size)
+    {
+        var mock = (MockState*)r;
+        if (mock->NonDofMode != 0)
+        {
+            var nonDof = handle switch
+            {
+                10 => "Levels"u8,
+                11 => mock->NonDofMode == 1 ? "CAS"u8 : "MXAO"u8,
+                _ => "RTGI"u8,
+            };
+            WriteName(nonDof, value, size);
+            return;
+        }
+
         WriteName(handle == 2 ? "CinematicDOF"u8 : "ADOF"u8, value, size);
+    }
     [UnmanagedCallersOnly]
     private static void File(nint r, ulong handle, byte* value, nuint* size) =>
         WriteName(handle == 2 ? "Cine.fx"u8 : handle == 3 ? "Copy.fx"u8 : "Original.fx"u8, value, size);

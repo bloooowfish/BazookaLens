@@ -20,6 +20,7 @@ internal sealed class BazookaLensWindow : Window, IDisposable
     private const float NumberInputWidth = 80f;
 
     private static readonly Vector4 SectionTitleColor = new(0.42f, 0.78f, 1f, 1f);
+    private static readonly Vector4 InfoTextColor = new(0.48f, 0.84f, 0.98f, 1f);
     private static readonly Vector4 ErrorTextColor = new(1f, 0.35f, 0.35f, 1f);
     private static readonly Vector4 WarningTextColor = new(1f, 0.78f, 0.28f, 1f);
     private static readonly Vector4 SuccessTextColor = new(0.35f, 0.9f, 0.58f, 1f);
@@ -28,6 +29,9 @@ internal sealed class BazookaLensWindow : Window, IDisposable
     private static readonly Vector4 ActiveButtonColor = new(0.16f, 0.48f, 0.68f, 1f);
     private static readonly Vector4 ActiveButtonHoveredColor = new(0.20f, 0.56f, 0.78f, 1f);
     private static readonly Vector4 ActiveButtonActiveColor = new(0.12f, 0.42f, 0.62f, 1f);
+    private static readonly Vector4 CancelButtonColor = new(0.68f, 0.24f, 0.22f, 1f);
+    private static readonly Vector4 CancelButtonHoveredColor = new(0.78f, 0.30f, 0.28f, 1f);
+    private static readonly Vector4 CancelButtonActiveColor = new(0.58f, 0.18f, 0.16f, 1f);
     private static readonly Vector2 InitialWindowSize = new(395, 445);
     private static readonly Vector2 ShootButtonSize = new(120, 32);
 
@@ -43,6 +47,7 @@ internal sealed class BazookaLensWindow : Window, IDisposable
     private static readonly CaptureImageFormat[] ImageFormats =
     [
         CaptureImageFormat.Png,
+        CaptureImageFormat.Jpeg,
         CaptureImageFormat.Bmp,
     ];
 
@@ -58,13 +63,52 @@ internal sealed class BazookaLensWindow : Window, IDisposable
     private static readonly string[] ImageFormatLabels =
     [
         "PNG",
+        "JPEG",
         "BMP",
+    ];
+
+    private static readonly ReShadeWaitPolicy[] WaitPolicies =
+    [
+        ReShadeWaitPolicy.Fast,
+        ReShadeWaitPolicy.Auto,
+        ReShadeWaitPolicy.Long,
+    ];
+
+    private static readonly string[] WaitPolicyLabels =
+    [
+        "Fast",
+        "Auto",
+        "Long",
+    ];
+
+    private static readonly int[] ShareJpgEdgeValues =
+    [
+        Configuration.DefaultShareJpgMaxEdge,
+        Configuration.LargeShareJpgMaxEdge,
+    ];
+
+    private static readonly string[] ShareJpgEdgeLabels =
+    [
+        "2048 px",
+        "4096 px",
     ];
 
     private static readonly ReShadeUiStatus DefaultReShadeUiStatus = new(
         ReShadeUiMode.ViewportOnly,
         "Capture: Viewport",
         "ReShade not detected. Capturing direct viewport.");
+
+    private static readonly ReShadeDiagnosticsSnapshot DefaultDiagnosticsSnapshot = new(
+        BridgeActive: false,
+        RuntimeDetected: false,
+        DofRuntimeApiSupported: false,
+        RuntimeVersion: null,
+        PresetPath: null,
+        ActiveDofName: null,
+        EffectsEnabled: null,
+        EnabledTechniqueCount: null,
+        LastMeasuredFocus: null,
+        UiStatus: DefaultReShadeUiStatus);
 
     private readonly Configuration configuration;
     private readonly Func<Task> shootAsync;
@@ -76,6 +120,18 @@ internal sealed class BazookaLensWindow : Window, IDisposable
     private readonly FramingPreviewOverlayWindow? framingPreviewOverlayWindow;
     private readonly Func<ReShadeUiStatus> reShadeStatusProvider;
     private readonly Func<bool>? testShutterSound;
+    private readonly Func<bool>? cancelCapture;
+    private readonly Func<int>? pendingSaveCountProvider;
+    private readonly Func<bool>? isSaveQueueFullProvider;
+    private readonly Func<string?>? currentSavingFileProvider;
+    private readonly Func<string, (bool Ok, string? Error)>? copyFileToClipboard;
+    private readonly Func<string, Task<(bool Ok, string? SharePath, string? Error)>>? exportShareJpgAsync;
+    private readonly Func<ReShadeDiagnosticsSnapshot>? diagnosticsSnapshotProvider;
+    private readonly Func<Task>? refreshReShadeAsync;
+    private readonly Func<Task>? restoreDisplayAsync;
+    private readonly Func<Task>? restoreUiAsync;
+    private readonly Func<int, int, string>? buildDiagnosticReport;
+    private readonly object actionFeedbackLock = new();
 
     private string customScaleText;
     private string savePathDraft;
@@ -98,6 +154,11 @@ internal sealed class BazookaLensWindow : Window, IDisposable
     private int extraWaitFramesDraft;
     private bool isExtraWaitDraftDirty;
 
+    private volatile bool isExportingShareJpg;
+    private string? actionFeedbackMessage;
+    private bool actionFeedbackIsError;
+    private DateTimeOffset actionFeedbackExpiresUtc;
+
     public BazookaLensWindow(
         Configuration configuration,
         Func<Task> shootAsync,
@@ -107,7 +168,18 @@ internal sealed class BazookaLensWindow : Window, IDisposable
         ShortcutCaptureOverlayWindow shortcutOverlayWindow,
         FramingPreviewOverlayWindow? framingPreviewOverlayWindow = null,
         Func<ReShadeUiStatus>? reShadeStatusProvider = null,
-        Func<bool>? testShutterSound = null)
+        Func<bool>? testShutterSound = null,
+        Func<bool>? cancelCapture = null,
+        Func<int>? pendingSaveCountProvider = null,
+        Func<bool>? isSaveQueueFullProvider = null,
+        Func<string?>? currentSavingFileProvider = null,
+        Func<string, (bool Ok, string? Error)>? copyFileToClipboard = null,
+        Func<string, Task<(bool Ok, string? SharePath, string? Error)>>? exportShareJpgAsync = null,
+        Func<ReShadeDiagnosticsSnapshot>? diagnosticsSnapshotProvider = null,
+        Func<Task>? refreshReShadeAsync = null,
+        Func<Task>? restoreDisplayAsync = null,
+        Func<Task>? restoreUiAsync = null,
+        Func<int, int, string>? buildDiagnosticReport = null)
         : base("Bazooka Lens###BazookaLensMain", ImGuiWindowFlags.None, forceMainWindow: true)
     {
         this.configuration = configuration;
@@ -119,6 +191,17 @@ internal sealed class BazookaLensWindow : Window, IDisposable
         this.framingPreviewOverlayWindow = framingPreviewOverlayWindow;
         this.reShadeStatusProvider = reShadeStatusProvider ?? (static () => DefaultReShadeUiStatus);
         this.testShutterSound = testShutterSound;
+        this.cancelCapture = cancelCapture;
+        this.pendingSaveCountProvider = pendingSaveCountProvider;
+        this.isSaveQueueFullProvider = isSaveQueueFullProvider;
+        this.currentSavingFileProvider = currentSavingFileProvider;
+        this.copyFileToClipboard = copyFileToClipboard;
+        this.exportShareJpgAsync = exportShareJpgAsync;
+        this.diagnosticsSnapshotProvider = diagnosticsSnapshotProvider;
+        this.refreshReShadeAsync = refreshReShadeAsync;
+        this.restoreDisplayAsync = restoreDisplayAsync;
+        this.restoreUiAsync = restoreUiAsync;
+        this.buildDiagnosticReport = buildDiagnosticReport;
 
         this.customScaleText = FormatScale(configuration.Scale);
         this.savePathDraft = configuration.SaveDirectory ?? pathService.GetScreenshotDirectory();
@@ -187,6 +270,8 @@ internal sealed class BazookaLensWindow : Window, IDisposable
                 this.DrawScaleControls(viewportWidth, viewportHeight, summary.MaxSafeScale, ref textInputActive);
                 ImGui.Separator();
                 this.DrawRegionAndGuidesControls(viewportWidth, viewportHeight, summary, ref textInputActive);
+                ImGui.Separator();
+                this.DrawWaitPolicyControls();
                 ImGui.EndTabItem();
             }
 
@@ -198,7 +283,7 @@ internal sealed class BazookaLensWindow : Window, IDisposable
                 ImGui.Separator();
                 this.DrawFeedbackControls();
                 ImGui.Separator();
-                this.DrawAdvancedControls(ref textInputActive);
+                this.DrawAdvancedControls(ref textInputActive, viewportWidth, viewportHeight, summary.MaxSafeScale);
                 ImGui.EndTabItem();
             }
 
@@ -219,31 +304,58 @@ internal sealed class BazookaLensWindow : Window, IDisposable
             ImGui.CalcTextSize(shootVisibleText).X + (ImGui.GetStyle().FramePadding.X * 2f) + 16f);
 
         var canShoot = this.captureUiState.CanTriggerButtonCapture && !summary.ExceedsDeviceLimit;
-        if (!canShoot)
-            ImGui.BeginDisabled();
+        var isSaveQueueFull = this.isSaveQueueFullProvider?.Invoke() == true;
 
-        if (ImGui.Button(shootLabel, new Vector2(shootWidth, ShootButtonSize.Y)))
+        if (this.captureUiState.IsCapturing && this.cancelCapture is not null)
         {
-            this.CommitPendingDraftsBeforeShoot(viewportWidth, viewportHeight, summary.MaxSafeScale);
-            this.captureUiState.IsTextInputActive = false;
-            _ = this.shootAsync();
+            ImGui.PushStyleColor(ImGuiCol.Button, CancelButtonColor);
+            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, CancelButtonHoveredColor);
+            ImGui.PushStyleColor(ImGuiCol.ButtonActive, CancelButtonActiveColor);
+            if (ImGui.Button("Cancel###BazookaLensCancel", new Vector2(shootWidth, ShootButtonSize.Y)))
+                _ = this.cancelCapture();
+            ImGui.PopStyleColor(3);
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip("Cancel the current capture and restore display and UI.");
         }
+        else
+        {
+            var shootEnabled = canShoot && !isSaveQueueFull;
+            if (!shootEnabled)
+                ImGui.BeginDisabled();
 
-        if (!canShoot)
-            ImGui.EndDisabled();
+            if (ImGui.Button(shootLabel, new Vector2(shootWidth, ShootButtonSize.Y)))
+            {
+                this.CommitPendingDraftsBeforeShoot(viewportWidth, viewportHeight, summary.MaxSafeScale);
+                this.captureUiState.IsTextInputActive = false;
+                _ = this.shootAsync();
+            }
 
-        if (!canShoot && summary.BlockingError is { } shootBlockingError && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-            ImGui.SetTooltip(shootBlockingError);
+            if (!shootEnabled)
+                ImGui.EndDisabled();
+
+            if (!shootEnabled && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            {
+                if (summary.BlockingError is { } shootBlockingError)
+                    ImGui.SetTooltip(shootBlockingError);
+                else if (isSaveQueueFull)
+                    ImGui.SetTooltip("Save queue is full. Wait for pending saves to finish.");
+            }
+        }
 
         var contentRight = ImGui.GetCursorScreenPos().X + ImGui.GetContentRegionAvail().X;
         ImGui.SameLine();
         ImGui.AlignTextToFramePadding();
-        ImGui.TextUnformatted(this.GetAvailabilityText(summary));
+        ImGui.TextUnformatted(this.GetAvailabilityText(summary, isSaveQueueFull));
 
         var reShadeStatus = this.reShadeStatusProvider();
         this.DrawReShadeStatusPill(reShadeStatus, contentRight);
 
-        var formatLabel = summary.ImageFormat == CaptureImageFormat.Bmp ? "BMP" : "PNG";
+        var formatLabel = summary.ImageFormat switch
+        {
+            CaptureImageFormat.Jpeg => "JPEG",
+            CaptureImageFormat.Bmp => "BMP",
+            _ => "PNG",
+        };
         var modeLabel = summary.RegionEnabled ? "Region" : "Full";
         var outputText = summary.ImageFormat == CaptureImageFormat.Bmp
             ? string.Create(
@@ -277,7 +389,9 @@ internal sealed class BazookaLensWindow : Window, IDisposable
 
         var (bgColor, textColor) = status.Mode switch
         {
-            ReShadeUiMode.PostEffectsAutoDof => (new Vector4(0.14f, 0.36f, 0.24f, 0.92f), SuccessTextColor),
+            ReShadeUiMode.PostEffectsDofActive => (new Vector4(0.14f, 0.36f, 0.24f, 0.92f), SuccessTextColor),
+            ReShadeUiMode.PostEffectsNoDof => (new Vector4(0.12f, 0.34f, 0.36f, 0.92f), InfoTextColor),
+            ReShadeUiMode.PostEffectsDisabled => (new Vector4(0.36f, 0.26f, 0.14f, 0.92f), WarningTextColor),
             ReShadeUiMode.PostEffectsFallback => (new Vector4(0.40f, 0.29f, 0.10f, 0.92f), WarningTextColor),
             ReShadeUiMode.DetectedIdle => (new Vector4(0.12f, 0.28f, 0.42f, 0.92f), SectionTitleColor),
             _ => (new Vector4(0.22f, 0.24f, 0.28f, 0.85f), RegionInactiveTextColor),
@@ -298,16 +412,41 @@ internal sealed class BazookaLensWindow : Window, IDisposable
 
     private void DrawCaptureFeedbackBanner()
     {
+        var pendingCount = this.pendingSaveCountProvider?.Invoke() ?? 0;
+        if (pendingCount > 0)
+        {
+            var currentFile = this.currentSavingFileProvider?.Invoke();
+            var savingLabel = string.IsNullOrWhiteSpace(currentFile)
+                ? $"Saving ({pendingCount})..."
+                : $"Saving ({pendingCount})... {currentFile}";
+            ImGui.PushStyleColor(ImGuiCol.Text, InfoTextColor);
+            ImGui.TextWrapped(savingLabel);
+            ImGui.PopStyleColor();
+        }
+
         if (this.captureUiState.LastError is { } err)
         {
             ImGui.PushStyleColor(ImGuiCol.Text, ErrorTextColor);
             ImGui.TextWrapped(err);
             ImGui.PopStyleColor();
+            this.DrawTransientActionFeedback();
+            return;
+        }
+
+        if (this.captureUiState.LastInfoMessage is { } infoMessage)
+        {
+            ImGui.PushStyleColor(ImGuiCol.Text, InfoTextColor);
+            ImGui.TextWrapped(infoMessage);
+            ImGui.PopStyleColor();
+            this.DrawTransientActionFeedback();
             return;
         }
 
         if (this.captureUiState.LastResult is not { } result)
+        {
+            this.DrawTransientActionFeedback();
             return;
+        }
 
         var feedbackColor = result.Recovery.HasWarnings ? WarningTextColor : SuccessTextColor;
         var details = result.OutputWidth > 0 && result.OutputHeight > 0
@@ -324,15 +463,27 @@ internal sealed class BazookaLensWindow : Window, IDisposable
             this.OpenCapturedFile(result.OutputPath);
 
         ImGui.SameLine();
+        if (ImGui.SmallButton("Copy##LastResult"))
+            this.CopyCapturedFile(result.OutputPath);
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Copy saved file to clipboard (CF_HDROP)");
+
+        ImGui.SameLine();
+        var shareBusy = this.isExportingShareJpg;
+        if (shareBusy)
+            ImGui.BeginDisabled();
+        if (ImGui.SmallButton(shareBusy ? "Sharing...##LastResult" : "Share JPG##LastResult"))
+            this.StartShareJpgExport(result.OutputPath);
+        if (shareBusy)
+            ImGui.EndDisabled();
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            ImGui.SetTooltip($"Export resized {this.configuration.ShareJpgMaxEdge}px JPEG and copy image to clipboard");
+
+        ImGui.SameLine();
         if (ImGui.SmallButton("Open Folder##LastResult"))
             this.OpenCapturedFolder(result.OutputPath);
 
-        ImGui.SameLine();
-        if (ImGui.SmallButton("Copy Path##LastResult"))
-            ImGui.SetClipboardText(result.OutputPath);
-
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Copy saved file path to clipboard");
+        this.DrawTransientActionFeedback();
     }
 
     private void CommitPendingDraftsBeforeShoot(int viewportWidth, int viewportHeight, double maxSafeScale)
@@ -687,6 +838,24 @@ internal sealed class BazookaLensWindow : Window, IDisposable
             this.CommitGridDraft();
     }
 
+    private void DrawWaitPolicyControls()
+    {
+        DrawSectionTitle("ReShade Wait");
+        var waitIndex = Array.IndexOf(WaitPolicies, this.configuration.WaitPolicy);
+        if (waitIndex < 0)
+            waitIndex = 1;
+
+        ImGui.SetNextItemWidth(160f);
+        if (ImGui.Combo("Wait Policy", ref waitIndex, WaitPolicyLabels, WaitPolicyLabels.Length))
+        {
+            this.configuration.WaitPolicy = WaitPolicies[waitIndex];
+            this.configuration.Save();
+        }
+
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Fast: minimal frames for stateless/quick captures. Auto (default): balanced per-shader wait. Long: extra settle frames for heavy temporal or DOF presets.");
+    }
+
     private void DrawOutputControls(ref bool textInputActive)
     {
         DrawSectionTitle("Output");
@@ -775,6 +944,39 @@ internal sealed class BazookaLensWindow : Window, IDisposable
             this.configuration.ImageFormat = ImageFormats[formatIndex];
             this.configuration.Save();
         }
+
+        if (this.configuration.ImageFormat == CaptureImageFormat.Jpeg)
+        {
+            var jpegQuality = Math.Clamp(
+                this.configuration.JpegQuality,
+                Configuration.MinJpegQuality,
+                Configuration.MaxJpegQuality);
+            ImGui.SetNextItemWidth(160f);
+            if (ImGui.SliderInt("JPEG Quality", ref jpegQuality, Configuration.MinJpegQuality, Configuration.MaxJpegQuality))
+            {
+                this.configuration.JpegQuality = jpegQuality;
+                this.configuration.Save();
+            }
+        }
+
+        var shareEdgeIndex = Array.IndexOf(ShareJpgEdgeValues, this.configuration.ShareJpgMaxEdge);
+        if (shareEdgeIndex < 0)
+            shareEdgeIndex = 0;
+        ImGui.SetNextItemWidth(160f);
+        if (ImGui.Combo("Share JPG Max Edge", ref shareEdgeIndex, ShareJpgEdgeLabels, ShareJpgEdgeLabels.Length))
+        {
+            this.configuration.ShareJpgMaxEdge = ShareJpgEdgeValues[shareEdgeIndex];
+            this.configuration.Save();
+        }
+
+        var autoCopy = this.configuration.AutoCopyFileOnCapture;
+        if (ImGui.Checkbox("Auto-copy saved file to clipboard", ref autoCopy))
+        {
+            this.configuration.AutoCopyFileOnCapture = autoCopy;
+            this.configuration.Save();
+        }
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Automatically copy each saved screenshot file (CF_HDROP) to the clipboard.");
     }
 
     private void DrawShortcutControls()
@@ -840,60 +1042,130 @@ internal sealed class BazookaLensWindow : Window, IDisposable
             this.configuration.Save();
     }
 
-    private void DrawAdvancedControls(ref bool textInputActive)
+    private void DrawAdvancedControls(ref bool textInputActive, int viewportWidth, int viewportHeight, double maxSafeScale)
     {
         var advancedLabel = this.configuration.ExtraWaitFrames > 0
             ? $"Advanced (Extra wait: +{this.configuration.ExtraWaitFrames}f)###Advanced"
             : "Advanced###Advanced";
 
-        if (!ImGui.CollapsingHeader(advancedLabel))
-            return;
-
-        ImGui.TextWrapped("Focus recovery is automatic. Usually no adjustment is needed.");
-
-        if (!this.isExtraWaitDraftDirty)
-            this.extraWaitFramesDraft = this.configuration.ExtraWaitFrames;
-
-        ImGui.SetNextItemWidth(NumberInputWidth);
-        var submitted = ImGui.InputInt(
-            "Additional wait frames",
-            ref this.extraWaitFramesDraft,
-            0,
-            0,
-            "%d",
-            ImGuiInputTextFlags.EnterReturnsTrue);
-        var edited = ImGui.IsItemEdited();
-        var commit = submitted || ImGui.IsItemDeactivatedAfterEdit();
-        textInputActive |= ImGui.IsItemActive();
-
-        if (edited)
-            this.isExtraWaitDraftDirty = true;
-
-        if (commit)
-            this.CommitExtraWaitDraft();
-
-        var displayFrames = Math.Clamp(this.extraWaitFramesDraft, 0, ReShadeCaptureReadiness.MaxExtraFrames);
-        ImGui.SameLine();
-        ImGui.TextUnformatted(string.Create(CultureInfo.InvariantCulture, $"~{displayFrames / 60.0:0.0}s @ 60fps"));
-
-        if (this.configuration.ExtraWaitFrames > 0)
+        if (ImGui.CollapsingHeader(advancedLabel))
         {
-            if (ImGui.SmallButton("Reset (0)##ExtraWait"))
+            ImGui.TextWrapped("Focus recovery is automatic. Usually no adjustment is needed.");
+
+            if (!this.isExtraWaitDraftDirty)
+                this.extraWaitFramesDraft = this.configuration.ExtraWaitFrames;
+
+            ImGui.SetNextItemWidth(NumberInputWidth);
+            var submitted = ImGui.InputInt(
+                "Additional wait frames",
+                ref this.extraWaitFramesDraft,
+                0,
+                0,
+                "%d",
+                ImGuiInputTextFlags.EnterReturnsTrue);
+            var edited = ImGui.IsItemEdited();
+            var commit = submitted || ImGui.IsItemDeactivatedAfterEdit();
+            textInputActive |= ImGui.IsItemActive();
+
+            if (edited)
+                this.isExtraWaitDraftDirty = true;
+
+            if (commit)
+                this.CommitExtraWaitDraft();
+
+            var displayFrames = Math.Clamp(this.extraWaitFramesDraft, 0, ReShadeCaptureReadiness.MaxExtraFrames);
+            ImGui.SameLine();
+            ImGui.TextUnformatted(string.Create(CultureInfo.InvariantCulture, $"~{displayFrames / 60.0:0.0}s @ 60fps"));
+
+            if (this.configuration.ExtraWaitFrames > 0)
             {
-                this.configuration.ExtraWaitFrames = 0;
-                this.configuration.Save();
-                this.extraWaitFramesDraft = 0;
-                this.isExtraWaitDraftDirty = false;
+                if (ImGui.SmallButton("Reset (0)##ExtraWait"))
+                {
+                    this.configuration.ExtraWaitFrames = 0;
+                    this.configuration.Save();
+                    this.extraWaitFramesDraft = 0;
+                    this.isExtraWaitDraftDirty = false;
+                }
             }
+
+            ImGui.TextWrapped("Default: 0. Adds a delay after automatic focus recovery for unusual presets.");
         }
 
-        ImGui.TextWrapped("Default: 0. Adds a delay after automatic focus recovery for unusual presets.");
+        if (ImGui.CollapsingHeader("Diagnostics & Recovery###Diagnostics"))
+            this.DrawDiagnosticsControls(viewportWidth, viewportHeight, maxSafeScale);
     }
 
-    private string GetAvailabilityText(CaptureOutputSummary summary)
+    private void DrawDiagnosticsControls(int viewportWidth, int viewportHeight, double maxSafeScale)
+    {
+        var diag = this.diagnosticsSnapshotProvider?.Invoke() ?? DefaultDiagnosticsSnapshot;
+        var presetLabel = string.IsNullOrWhiteSpace(diag.PresetPath)
+            ? "<none>"
+            : Path.GetFileName(diag.PresetPath.Trim());
+        var dofLabel = string.IsNullOrWhiteSpace(diag.ActiveDofName) ? "None" : diag.ActiveDofName;
+        var techniqueLabel = diag.EnabledTechniqueCount?.ToString(CultureInfo.InvariantCulture) ?? "N/A";
+        var focusLabel = diag.LastMeasuredFocus is { } focus
+            ? focus.ToString("0.0000", CultureInfo.InvariantCulture)
+            : "N/A";
+        var versionLabel = string.IsNullOrWhiteSpace(diag.RuntimeVersion) ? "N/A" : diag.RuntimeVersion;
+
+        ImGui.TextUnformatted(string.Create(
+            CultureInfo.InvariantCulture,
+            $"Viewport: {viewportWidth}x{viewportHeight} (Max safe: {FormatScale(maxSafeScale)}x)"));
+        ImGui.TextUnformatted($"ReShade: {diag.UiStatus.ShortLabel} (v{versionLabel})");
+        ImGui.TextUnformatted($"Preset: {presetLabel}");
+        ImGui.TextUnformatted($"Active DOF: {dofLabel} | Active techniques: {techniqueLabel}");
+        ImGui.TextUnformatted($"Last focus: {focusLabel}");
+
+        ImGui.Spacing();
+
+        if (this.refreshReShadeAsync is not null)
+        {
+            if (ImGui.SmallButton("Refresh ReShade##Diag"))
+            {
+                _ = this.refreshReShadeAsync();
+                this.SetActionFeedback("Refreshing ReShade status...", isError: false);
+            }
+            ImGui.SameLine();
+        }
+
+        if (this.restoreDisplayAsync is not null)
+        {
+            if (ImGui.SmallButton("Restore Display##Diag"))
+                _ = this.restoreDisplayAsync();
+            ImGui.SameLine();
+        }
+
+        if (this.restoreUiAsync is not null)
+        {
+            if (ImGui.SmallButton("Restore UI##Diag"))
+                _ = this.restoreUiAsync();
+        }
+
+        if (this.buildDiagnosticReport is not null)
+        {
+            if (ImGui.SmallButton("Copy Diagnostic Report##Diag"))
+            {
+                try
+                {
+                    var report = this.buildDiagnosticReport(viewportWidth, viewportHeight);
+                    ImGui.SetClipboardText(report);
+                    this.SetActionFeedback("Diagnostic report copied (user paths redacted).", isError: false);
+                }
+                catch (Exception ex)
+                {
+                    PluginServices.Log.Warning(ex, "Failed to build diagnostic report.");
+                    this.SetActionFeedback($"Diagnostic report failed: {ex.Message}", isError: true);
+                }
+            }
+        }
+    }
+
+    private string GetAvailabilityText(CaptureOutputSummary summary, bool isSaveQueueFull)
     {
         if (this.captureUiState.IsCapturing)
             return "Capturing...";
+        if (isSaveQueueFull)
+            return $"Saving ({this.pendingSaveCountProvider?.Invoke() ?? AsyncCaptureSaveQueue.MaxPendingJobs}/{AsyncCaptureSaveQueue.MaxPendingJobs})...";
         if (this.captureUiState.IsShortcutRecording)
             return "Shortcut recording...";
         if (this.captureUiState.HasInvalidScaleDraft)
@@ -903,6 +1175,82 @@ internal sealed class BazookaLensWindow : Window, IDisposable
         if (this.captureUiState.IsTextInputActive)
             return "Editing text";
         return "Ready";
+    }
+
+    private void CopyCapturedFile(string outputPath)
+    {
+        if (this.copyFileToClipboard is not null)
+        {
+            var (ok, error) = this.copyFileToClipboard(outputPath);
+            this.SetActionFeedback(
+                ok ? "Copied file to clipboard." : $"Copy failed: {error ?? "Clipboard unavailable."}",
+                isError: !ok);
+            return;
+        }
+
+        ImGui.SetClipboardText(outputPath);
+        this.SetActionFeedback("Copied file path to clipboard.", isError: false);
+    }
+
+    private void StartShareJpgExport(string outputPath)
+    {
+        if (this.exportShareJpgAsync is null || this.isExportingShareJpg)
+            return;
+
+        this.isExportingShareJpg = true;
+        this.SetActionFeedback("Exporting Share JPG...", isError: false);
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var (ok, sharePath, error) = await this.exportShareJpgAsync(outputPath).ConfigureAwait(false);
+                if (ok && string.IsNullOrEmpty(error))
+                    this.SetActionFeedback($"Share JPG saved & copied ({Path.GetFileName(sharePath)}).", isError: false);
+                else if (ok)
+                    this.SetActionFeedback(error!, isError: false);
+                else
+                    this.SetActionFeedback($"Share JPG failed: {error ?? "Unknown error."}", isError: true);
+            }
+            catch (Exception ex)
+            {
+                this.SetActionFeedback($"Share JPG failed: {ex.Message}", isError: true);
+            }
+            finally
+            {
+                this.isExportingShareJpg = false;
+            }
+        });
+    }
+
+    private void SetActionFeedback(string message, bool isError)
+    {
+        lock (this.actionFeedbackLock)
+        {
+            this.actionFeedbackMessage = message;
+            this.actionFeedbackIsError = isError;
+            this.actionFeedbackExpiresUtc = DateTimeOffset.UtcNow.AddSeconds(4);
+        }
+    }
+
+    private void DrawTransientActionFeedback()
+    {
+        string? message;
+        bool isError;
+        lock (this.actionFeedbackLock)
+        {
+            if (this.actionFeedbackMessage is null || DateTimeOffset.UtcNow > this.actionFeedbackExpiresUtc)
+            {
+                this.actionFeedbackMessage = null;
+                return;
+            }
+
+            message = this.actionFeedbackMessage;
+            isError = this.actionFeedbackIsError;
+        }
+
+        ImGui.PushStyleColor(ImGuiCol.Text, isError ? ErrorTextColor : InfoTextColor);
+        ImGui.TextWrapped(message);
+        ImGui.PopStyleColor();
     }
 
     private void ValidateScaleDraft(double maxSafeScale)

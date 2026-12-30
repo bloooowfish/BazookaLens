@@ -12,6 +12,7 @@ internal sealed class ImageEncoderService
 {
     private static readonly Guid PngContainerGuid = new("1B7CFAF4-713F-473C-BBCD-6137425FAEAF");
     private static readonly Guid BmpContainerGuid = new("0AF1D87E-FCFE-4188-BDEB-A7906471CBE3");
+    private static readonly Guid JpegContainerGuid = new("19E4A5AA-5662-4FC5-A0C0-1758028E1057");
     private readonly Func<CaptureImageFormat> formatProvider;
 
     public ImageEncoderService(Func<CaptureImageFormat>? formatProvider = null)
@@ -25,6 +26,7 @@ internal sealed class ImageEncoderService
         {
             CaptureImageFormat.Png => new ImageEncoderInfo(format, PngContainerGuid, ".png", "PNG"),
             CaptureImageFormat.Bmp => new ImageEncoderInfo(format, BmpContainerGuid, ".bmp", "BMP"),
+            CaptureImageFormat.Jpeg => new ImageEncoderInfo(format, JpegContainerGuid, ".jpg", "JPEG"),
             _ => GetEncoder(CaptureImageFormat.Png),
         };
     }

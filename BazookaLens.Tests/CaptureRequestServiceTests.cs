@@ -253,6 +253,98 @@ public sealed class CaptureRequestServiceTests
         Assert.Equal(3, events.Count);
     }
 
+    [Fact]
+    public async Task TryCancelCurrentCaptureCancelsUserTokenWithoutCancelingUnloadAndShowsCalmInfoToast()
+    {
+        var uiState = new CaptureUiState();
+        var progressState = new CaptureProgressState();
+        var captureStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var observedUnloadCanceled = false;
+
+        var service = new CaptureRequestService(
+            new CaptureSettingsProvider(new Configuration()),
+            async (_, userCancelToken, unloadToken) =>
+            {
+                captureStarted.TrySetResult();
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, userCancelToken);
+                    throw new InvalidOperationException("Unreachable");
+                }
+                catch (OperationCanceledException) when (userCancelToken.IsCancellationRequested)
+                {
+                    observedUnloadCanceled = unloadToken.IsCancellationRequested;
+                    throw new CaptureUserCanceledException(new CaptureRecovery(DisplayRestoreAttempted: true, Warnings: []));
+                }
+            },
+            new OwnUiSuppressionController(),
+            uiState,
+            progressState: progressState);
+
+        Assert.False(service.TryCancelCurrentCapture());
+
+        var captureTask = service.CaptureFromConfiguredSettingsAsync(null, requireInteractiveAvailability: false, CancellationToken.None);
+        await captureStarted.Task;
+
+        Assert.True(service.TryCancelCurrentCapture());
+        Assert.False(service.TryCancelCurrentCapture());
+
+        var canceledEx = await Assert.ThrowsAsync<CaptureUserCanceledException>(() => captureTask);
+        Assert.False(observedUnloadCanceled);
+        Assert.False(uiState.IsCapturing);
+        Assert.Null(uiState.LastError);
+        Assert.Contains("Capture canceled", uiState.LastInfoMessage, StringComparison.Ordinal);
+        Assert.NotNull(canceledEx.Recovery);
+        Assert.NotNull(progressState.ActiveToast);
+        Assert.Equal(CaptureToastKind.Info, progressState.ActiveToast!.Kind);
+        Assert.Equal("Capture canceled", progressState.ActiveToast.Title);
+        Assert.Equal("Original resolution and UI restored.", progressState.ActiveToast.Detail);
+    }
+
+    [Fact]
+    public async Task QueuedForSaveResultDoesNotPrematurelyRecordSavedOrShowSavedToast()
+    {
+        var uiState = new CaptureUiState();
+        var progressState = new CaptureProgressState();
+        var service = new CaptureRequestService(
+            new CaptureSettingsProvider(new Configuration()),
+            (_, _, _) => Task.FromResult(new CaptureResult(
+                @"C:\queued.png",
+                new CaptureRecovery(false, []),
+                "Viewport",
+                3840,
+                2160,
+                QueuedForSave: true)),
+            new OwnUiSuppressionController(),
+            uiState,
+            progressState: progressState);
+
+        var result = await service.CaptureFromConfiguredSettingsAsync(null, requireInteractiveAvailability: false, CancellationToken.None);
+
+        Assert.True(result.QueuedForSave);
+        Assert.Null(uiState.LastResult);
+        Assert.Null(uiState.LastError);
+        Assert.Null(progressState.ActiveToast);
+    }
+
+    [Fact]
+    public async Task FullSaveQueueBlocksStartingNewCapture()
+    {
+        var uiState = new CaptureUiState();
+        var service = new CaptureRequestService(
+            new CaptureSettingsProvider(new Configuration()),
+            (_, _, _) => Task.FromResult(new CaptureResult(@"C:\unused.png", new CaptureRecovery(false, []))),
+            new OwnUiSuppressionController(),
+            uiState,
+            isSaveQueueFull: () => true);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.CaptureFromConfiguredSettingsAsync(null, requireInteractiveAvailability: false, CancellationToken.None));
+
+        Assert.Contains("Save queue is full", ex.Message, StringComparison.Ordinal);
+        Assert.False(uiState.IsCapturing);
+    }
+
     private sealed class ActionDisposable(Action onDispose) : IDisposable
     {
         public void Dispose() => onDispose();

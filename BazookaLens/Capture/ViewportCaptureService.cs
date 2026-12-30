@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -12,6 +13,8 @@ internal sealed record PreparedCaptureSave(string OutputPath, ImageEncoderInfo E
 
 internal sealed class ViewportCaptureService
 {
+    public const string ReShadeFinishEffectsSource = "ReShadeFinishEffects";
+
     private sealed record PreparedViewportCapture(
         ImGuiViewportTextureArgs Args,
         int ViewportWidth,
@@ -98,51 +101,118 @@ internal sealed class ViewportCaptureService
         return texture;
     }
 
+    public async Task<RawImageFrame> ReadbackRawFrameAsync(
+        IDalamudTextureWrap texture,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(texture);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var (spec, bytes) = await PluginServices.TextureReadbackProvider
+            .GetRawImageAsync(texture, default, leaveWrapOpen: true, cancellationToken: cancellationToken)
+            .ConfigureAwait(false);
+
+        return new RawImageFrame(spec.Width, spec.Height, spec.Pitch, spec.DxgiFormat, bytes);
+    }
+
+    public Task<string> SaveRawFrameAsync(
+        RawImageFrame frame,
+        PreparedCaptureSave prepared,
+        int jpegQuality = 92,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(frame);
+        ArgumentNullException.ThrowIfNull(prepared);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        return Task.Run(
+            () =>
+            {
+                WicImageWriter.SaveFrame(
+                    frame,
+                    prepared.Encoder.Format,
+                    prepared.OutputPath,
+                    jpegQuality,
+                    cancellationToken);
+
+                PluginServices.Log?.Information(
+                    "Raw capture frame saved: Format={Format}, Dimensions={Width}x{Height}, OutputPath={OutputPath}",
+                    prepared.Encoder.DisplayName,
+                    frame.Width,
+                    frame.Height,
+                    prepared.OutputPath);
+
+                return prepared.OutputPath;
+            },
+            cancellationToken);
+    }
+
+    public Task<string> ExportShareJpgAsync(
+        string sourceImagePath,
+        int maxLongEdge = 2048,
+        int jpegQuality = 92,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourceImagePath);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var destinationPath = CreateShareJpgPath(sourceImagePath);
+        return Task.Run(
+            () =>
+            {
+                var exported = WicImageWriter.ExportResizedJpeg(
+                    sourceImagePath,
+                    destinationPath,
+                    maxLongEdge,
+                    jpegQuality,
+                    cancellationToken);
+
+                PluginServices.Log?.Information(
+                    "Share JPG exported: SourcePath={SourcePath}, DestinationPath={DestinationPath}, MaxLongEdge={MaxLongEdge}, Quality={Quality}",
+                    sourceImagePath,
+                    exported,
+                    maxLongEdge,
+                    jpegQuality);
+
+                return exported;
+            },
+            cancellationToken);
+    }
+
+    public static string CreateShareJpgPath(string sourceImagePath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourceImagePath);
+
+        var directory = Path.GetDirectoryName(sourceImagePath);
+        var stem = Path.GetFileNameWithoutExtension(sourceImagePath);
+        var fileName = $"{stem}_share.jpg";
+        return string.IsNullOrEmpty(directory)
+            ? fileName
+            : Path.Combine(directory, fileName);
+    }
+
     public async Task<string> SaveTextureAsync(
         IDalamudTextureWrap texture,
         PreparedCaptureSave prepared,
         string captureSource,
         CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(texture);
+        ArgumentNullException.ThrowIfNull(prepared);
         cancellationToken.ThrowIfCancellationRequested();
-        var encoder = prepared.Encoder;
-        var outputPath = prepared.OutputPath;
-        var forceOpaqueAlpha = TextureCaptureSavePolicy.ShouldMakeOpaque(captureSource, encoder.Format);
 
-        PluginServices.Log.Information(
-            "Texture capture save requested: Source={CaptureSource}, Texture={Width}x{Height}, Region={Region}, ForceOpaqueAlpha={ForceOpaqueAlpha}, OutputPath={OutputPath}",
+        PluginServices.Log?.Information(
+            "Texture capture save requested: Source={CaptureSource}, Texture={Width}x{Height}, Format={Format}, OutputPath={OutputPath}",
             captureSource,
             texture.Width,
             texture.Height,
-            "<captured texture>",
-            forceOpaqueAlpha,
-            outputPath);
+            prepared.Encoder.DisplayName,
+            prepared.OutputPath);
 
-        await PluginServices.TextureReadbackProvider
-            .SaveToFileAsync(texture, encoder.ContainerGuid, outputPath, leaveWrapOpen: true, cancellationToken: cancellationToken)
-            .ConfigureAwait(false);
+        var rawFrame = await this.ReadbackRawFrameAsync(texture, cancellationToken).ConfigureAwait(false);
+        var outputPath = await this.SaveRawFrameAsync(rawFrame, prepared, cancellationToken: cancellationToken).ConfigureAwait(false);
 
-        if (forceOpaqueAlpha)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (PngAlphaPostProcessor.TryForceOpaqueAlphaInPlace(outputPath, out var reason))
-            {
-                PluginServices.Log.Information(
-                    "Texture capture PNG alpha forced opaque: Source={CaptureSource}, OutputPath={OutputPath}",
-                    captureSource,
-                    outputPath);
-            }
-            else
-            {
-                PluginServices.Log.Warning(
-                    "Texture capture PNG alpha opaque post-process skipped: Source={CaptureSource}, OutputPath={OutputPath}, Reason={Reason}",
-                    captureSource,
-                    outputPath,
-                    reason ?? "<none>");
-            }
-        }
-
-        PluginServices.Log.Information("Texture capture saved: Source={CaptureSource}, OutputPath={OutputPath}", captureSource, outputPath);
+        PluginServices.Log?.Information("Texture capture saved: Source={CaptureSource}, OutputPath={OutputPath}", captureSource, outputPath);
         return outputPath;
     }
 

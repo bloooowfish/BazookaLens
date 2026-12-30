@@ -58,6 +58,76 @@ public sealed class CaptureWorkflowTests
         Assert.True(frame.Disposed);
     }
 
+    [Fact]
+    public async Task UserCancellationDuringAcquireStillRunsRestoreAndSkipsSave()
+    {
+        var restored = false;
+        var saved = false;
+        using var userCancelCts = new CancellationTokenSource();
+        await userCancelCts.CancelAsync();
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() => CaptureWorkflow.RunAsync<Frame, string>(
+            () =>
+            {
+                userCancelCts.Token.ThrowIfCancellationRequested();
+                return Task.FromResult(new Frame());
+            },
+            () =>
+            {
+                restored = true;
+                return Task.FromResult(new CaptureRecovery(true, []));
+            },
+            (_, _) =>
+            {
+                saved = true;
+                return Task.FromResult("unused");
+            }));
+
+        Assert.True(restored);
+        Assert.False(saved);
+    }
+
+    [Fact]
+    public void ReShadeRestoreStabilizationOnlyStopsOnUnloadNotOnUserCancellation()
+    {
+        using var userCancelCts = new CancellationTokenSource();
+        userCancelCts.Cancel();
+        using var unloadCts = new CancellationTokenSource();
+
+        // User canceled, but unload has NOT been requested: ReShade restore stabilization MUST run.
+        Assert.True(CaptureCoordinator.ShouldWaitForReShadeRestoreStabilization(
+            usedPostEffectsCapture: true,
+            reShadeBridgeActive: true,
+            unloadToken: unloadCts.Token,
+            isFrameworkUnloading: false));
+
+        // Unload requested: skip waiting for ReShade recovery.
+        unloadCts.Cancel();
+        Assert.False(CaptureCoordinator.ShouldWaitForReShadeRestoreStabilization(
+            usedPostEffectsCapture: true,
+            reShadeBridgeActive: true,
+            unloadToken: unloadCts.Token,
+            isFrameworkUnloading: false));
+
+        // Framework unloading: skip waiting for ReShade recovery.
+        Assert.False(CaptureCoordinator.ShouldWaitForReShadeRestoreStabilization(
+            usedPostEffectsCapture: true,
+            reShadeBridgeActive: true,
+            unloadToken: CancellationToken.None,
+            isFrameworkUnloading: true));
+    }
+
+    [Fact]
+    public void CaptureResultMessageReflectsQueuedVsSavedState()
+    {
+        var recovery = new CaptureRecovery(false, []);
+        var saved = new CaptureResult(@"C:\shots\one.png", recovery, QueuedForSave: false);
+        var queued = new CaptureResult(@"C:\shots\two.png", recovery, QueuedForSave: true);
+
+        Assert.StartsWith("Saved one.png.", saved.Message, StringComparison.Ordinal);
+        Assert.StartsWith("Saving two.png...", queued.Message, StringComparison.Ordinal);
+    }
+
     private sealed class Frame(Action? onDispose = null) : IDisposable
     {
         public bool Disposed { get; private set; }

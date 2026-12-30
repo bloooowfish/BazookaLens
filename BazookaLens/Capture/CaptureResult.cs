@@ -12,9 +12,23 @@ internal sealed record CaptureResult(
     CaptureRecovery Recovery,
     string CaptureSource = "",
     int OutputWidth = 0,
-    int OutputHeight = 0)
+    int OutputHeight = 0,
+    bool QueuedForSave = false)
 {
-    public string Message => $"Saved {Path.GetFileName(this.OutputPath)}. {this.Recovery.Summary}";
+    public string Message => this.QueuedForSave
+        ? $"Saving {Path.GetFileName(this.OutputPath)}... {this.Recovery.Summary}"
+        : $"Saved {Path.GetFileName(this.OutputPath)}. {this.Recovery.Summary}";
+}
+
+internal sealed class CaptureUserCanceledException : OperationCanceledException
+{
+    public CaptureUserCanceledException(CaptureRecovery? recovery = null)
+        : base("Capture canceled by user.")
+    {
+        this.Recovery = recovery;
+    }
+
+    public CaptureRecovery? Recovery { get; }
 }
 
 // Texture acquisition and recovery must finish before encoding begins. The owned

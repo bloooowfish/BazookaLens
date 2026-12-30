@@ -266,4 +266,43 @@ public sealed class CaptureFeedbackOverlayTests
         var inactive = active2x with { IsActive = false };
         Assert.Equal(1f, CaptureFeedbackOverlayWindow.ComputeHudScale(new(5120f, 2880f), inactive));
     }
+
+    [Theory]
+    [InlineData("Idle", "Ctrl+F10", "Press Ctrl+F10 again to cancel")]
+    [InlineData("ResizingTarget", "Ctrl+F10", "Press Ctrl+F10 again to cancel")]
+    [InlineData("WaitingForReShadeReload", "F12", "Press F12 again to cancel")]
+    [InlineData("WaitingForDofFocus", "Ctrl+Shift+P", "Press Ctrl+Shift+P again to cancel")]
+    [InlineData("WaitingForFallbackFrames", "F12", "Press F12 again to cancel")]
+    [InlineData("WaitingForExtraFrames", "F12", "Press F12 again to cancel")]
+    [InlineData("CapturingCleanFrame", "Ctrl+F10", null)]
+    [InlineData("RestoringResolution", "Ctrl+F10", null)]
+    [InlineData("WaitingForReShadeRecovery", "Ctrl+F10", null)]
+    [InlineData("SavingImage", "Ctrl+F10", null)]
+    [InlineData("WaitingForDofFocus", null, null)]
+    [InlineData("WaitingForDofFocus", "   ", null)]
+    public void FormatCancelHintShowsShortcutOnlyDuringPreShutterCancellableStages(
+        string stageName,
+        string? shortcutLabel,
+        string? expectedHint)
+    {
+        var stage = Enum.Parse<CaptureProgressStage>(stageName);
+        Assert.Equal(expectedHint, CaptureFeedbackOverlayWindow.FormatCancelHint(stage, shortcutLabel));
+    }
+
+    [Fact]
+    public void DrawConditionsShowsInfoToastWhenCompletionToastIsEnabled()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var state = new CaptureProgressState();
+        state.ShowToast(CaptureToastKind.Info, "Capture canceled", "Display and UI restored.", TimeSpan.FromSeconds(4), now);
+
+        using var window = new CaptureFeedbackOverlayWindow(
+            state,
+            () => false,
+            () => false,
+            () => true,
+            cancelShortcutLabelProvider: () => "Ctrl+F10");
+
+        Assert.True(window.DrawConditions());
+    }
 }

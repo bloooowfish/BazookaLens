@@ -70,6 +70,13 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
     private Task? activeBackgroundProbeTask;
     private string? lastPresetPath;
     private Action<string?>? activePresetPathCallback;
+    private string? lastActiveDofName;
+    private bool? lastEffectsEnabled;
+    private int? lastEnabledTechniqueCount;
+    private string? lastRuntimeVersion;
+    private float? lastMeasuredFocus;
+    private int runtimeInspectionDirty;
+    private long lastRuntimePollTickMs;
 
     public ReShadeEventBridge(ReShadeExportProbe exportProbe)
     {
@@ -109,8 +116,11 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
                 this.reShadeModulePath = detectedModule.ModulePath;
                 this.reShadeModuleBase = detectedModule.BaseAddress;
                 var version = processModule.FileVersionInfo;
+                this.lastRuntimeVersion = string.IsNullOrWhiteSpace(version.FileVersion) ? null : version.FileVersion;
                 this.dofRuntimeApiSupported = string.Equals(version.ProductName, "ReShade", StringComparison.OrdinalIgnoreCase) &&
                     ReShadeRuntimeDofReader.Supports(new Version(version.FileMajorPart, version.FileMinorPart));
+                Interlocked.Exchange(ref this.runtimeInspectionDirty, 1);
+                Interlocked.Exchange(ref this.lastRuntimePollTickMs, 0);
                 PluginServices.Log.Information("ReShade automatic DOF inspection: Supported={Supported}, RuntimeVersion={Version}",
                     this.dofRuntimeApiSupported, version.FileVersion ?? "<unknown>");
                 this.InstallModulePathHookUnsafe(processModule);
@@ -261,20 +271,27 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
     {
         lock (this.gate)
         {
-            if (this.active)
-            {
-                return this.dofRuntimeApiSupported
-                    ? new ReShadeUiStatus(
-                        ReShadeUiMode.PostEffectsAutoDof,
-                        "ReShade: Auto DOF",
-                        "Capturing post-effects with automatic qUINT ADOF / CinematicDOF focus stability check.")
-                    : new ReShadeUiStatus(
-                        ReShadeUiMode.PostEffectsFallback,
-                        "ReShade: Post-Effects",
-                        "Capturing post-effects with conservative frame delay (automatic DOF stability check unavailable for this ReShade runtime).");
-            }
+            return ResolveUiStatus(
+                this.active,
+                this.cachedRuntimeDetected,
+                this.dofRuntimeApiSupported,
+                this.lastEffectsEnabled,
+                this.lastActiveDofName,
+                this.lastEnabledTechniqueCount);
+        }
+    }
 
-            return this.cachedRuntimeDetected == true
+    internal static ReShadeUiStatus ResolveUiStatus(
+        bool active,
+        bool? runtimeDetected,
+        bool dofRuntimeApiSupported,
+        bool? effectsEnabled,
+        string? activeDofName,
+        int? enabledTechniqueCount)
+    {
+        if (!active)
+        {
+            return runtimeDetected == true
                 ? new ReShadeUiStatus(
                     ReShadeUiMode.DetectedIdle,
                     "ReShade: Ready",
@@ -284,9 +301,130 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
                     "Capture: Viewport",
                     "ReShade addon exports were not detected. Capturing direct viewport output.");
         }
+
+        if (!dofRuntimeApiSupported)
+        {
+            return new ReShadeUiStatus(
+                ReShadeUiMode.PostEffectsFallback,
+                "ReShade: Fallback",
+                "Capturing post-effects with fallback frame budget (automatic runtime inspection unavailable for this ReShade version).");
+        }
+
+        if (effectsEnabled == false)
+        {
+            return new ReShadeUiStatus(
+                ReShadeUiMode.PostEffectsDisabled,
+                "ReShade: Effects Off",
+                "ReShade effects are currently toggled off globally. Captures will fall back to viewport output until effects are re-enabled.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(activeDofName))
+        {
+            var techSuffix = enabledTechniqueCount is int count ? $" ({count} active technique(s))" : string.Empty;
+            return new ReShadeUiStatus(
+                ReShadeUiMode.PostEffectsDofActive,
+                $"ReShade: {activeDofName}",
+                $"Capturing post-effects with automatic {activeDofName} focus stability check{techSuffix}.");
+        }
+
+        var techniqueDetail = enabledTechniqueCount is int enabledCount
+            ? $" ({enabledCount} active technique(s), no ADOF/CinematicDOF)"
+            : string.Empty;
+        return new ReShadeUiStatus(
+            ReShadeUiMode.PostEffectsNoDof,
+            "ReShade: Active (No DOF)",
+            $"Capturing post-effects using the configured wait policy{techniqueDetail}.");
+    }
+
+    public ReShadeDiagnosticsSnapshot GetDiagnosticsSnapshot()
+    {
+        lock (this.gate)
+        {
+            var uiStatus = ResolveUiStatus(
+                this.active,
+                this.cachedRuntimeDetected,
+                this.dofRuntimeApiSupported,
+                this.lastEffectsEnabled,
+                this.lastActiveDofName,
+                this.lastEnabledTechniqueCount);
+            return new ReShadeDiagnosticsSnapshot(
+                this.active,
+                this.active || this.cachedRuntimeDetected == true,
+                this.dofRuntimeApiSupported,
+                this.lastRuntimeVersion,
+                Volatile.Read(ref this.lastPresetPath),
+                this.lastActiveDofName,
+                this.lastEffectsEnabled,
+                this.lastEnabledTechniqueCount,
+                this.lastMeasuredFocus,
+                uiStatus);
+        }
+    }
+
+    public Task RefreshDiagnosticsAsync()
+    {
+        lock (this.gate)
+        {
+            if (this.disposed)
+                return Task.CompletedTask;
+
+            if (this.active)
+            {
+                Interlocked.Exchange(ref this.runtimeInspectionDirty, 1);
+                Interlocked.Exchange(ref this.lastRuntimePollTickMs, 0);
+                return Task.CompletedTask;
+            }
+        }
+
+        return this.TriggerBackgroundProbe(forceRefresh: true);
     }
 
     public string? LastPresetPath => Volatile.Read(ref this.lastPresetPath);
+
+    public string? LastActiveDofName
+    {
+        get
+        {
+            lock (this.gate)
+                return this.lastActiveDofName;
+        }
+    }
+
+    public bool? LastEffectsEnabled
+    {
+        get
+        {
+            lock (this.gate)
+                return this.lastEffectsEnabled;
+        }
+    }
+
+    public int? LastEnabledTechniqueCount
+    {
+        get
+        {
+            lock (this.gate)
+                return this.lastEnabledTechniqueCount;
+        }
+    }
+
+    public string? LastRuntimeVersion
+    {
+        get
+        {
+            lock (this.gate)
+                return this.lastRuntimeVersion;
+        }
+    }
+
+    public float? LastMeasuredFocus
+    {
+        get
+        {
+            lock (this.gate)
+                return this.lastMeasuredFocus;
+        }
+    }
 
     public ReShadePostEffectsCaptureRequest ArmNextPostEffectsCapture(
         CaptureRegion? region,
@@ -297,7 +435,8 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
         int cleanCaptureFrames = 0,
         Action<ReShadeReadinessSnapshot>? onReadinessUpdated = null,
         Action<bool>? onCleanCaptureGateChanged = null,
-        Action<string?>? onPresetPathChanged = null)
+        Action<string?>? onPresetPathChanged = null,
+        ReShadeWaitPolicy waitPolicy = ReShadeWaitPolicy.Auto)
     {
         var request = new ReShadePostEffectsCaptureRequest(
             region,
@@ -308,7 +447,8 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
             unchangedResolution,
             cleanCaptureFrames,
             onReadinessUpdated,
-            onCleanCaptureGateChanged);
+            onCleanCaptureGateChanged,
+            waitPolicy);
         lock (this.gate)
         {
             if (!this.active)
@@ -587,6 +727,13 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
         this.reShadeModulePath = null;
         this.reShadeModuleBase = nint.Zero;
         this.startedAtUtc = null;
+        this.lastActiveDofName = null;
+        this.lastEffectsEnabled = null;
+        this.lastEnabledTechniqueCount = null;
+        this.lastRuntimeVersion = null;
+        this.lastMeasuredFocus = null;
+        Interlocked.Exchange(ref this.runtimeInspectionDirty, 0);
+        Interlocked.Exchange(ref this.lastRuntimePollTickMs, 0);
     }
 
     private int GetModuleHandleExWDetour(uint dwFlags, ushort* lpModuleName, nint* phModule)
@@ -700,21 +847,87 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
     {
         try
         {
-            var request = Volatile.Read(ref this.pendingPostEffectsCaptureRequest);
-            if (request is null || !this.dofRuntimeApiSupported ||
-                !ReShadeRuntimeDofReader.MatchesWindow(runtime, request.ExpectedWindow) ||
-                ReShadeRuntimeDofReader.EffectsEnabled(runtime))
+            if (!this.dofRuntimeApiSupported)
                 return;
-            if (ReferenceEquals(Interlocked.CompareExchange(ref this.pendingPostEffectsCaptureRequest, null, request), request))
+
+            var request = Volatile.Read(ref this.pendingPostEffectsCaptureRequest);
+            if (request is not null && ReShadeRuntimeDofReader.MatchesWindow(runtime, request.ExpectedWindow))
             {
-                Volatile.Write(ref this.activePresetPathCallback, null);
-                request.TrySetException(new ReShadeEffectsDisabledException());
+                if (!ReShadeRuntimeDofReader.EffectsEnabled(runtime))
+                {
+                    lock (this.gate)
+                        this.lastEffectsEnabled = false;
+                    if (ReferenceEquals(Interlocked.CompareExchange(ref this.pendingPostEffectsCaptureRequest, null, request), request))
+                    {
+                        Volatile.Write(ref this.activePresetPathCallback, null);
+                        request.TrySetException(new ReShadeEffectsDisabledException());
+                    }
+                }
+
+                return;
             }
+
+            var nowMs = (long)Stopwatch.GetElapsedTime(0).TotalMilliseconds;
+            var dirty = Volatile.Read(ref this.runtimeInspectionDirty) != 0;
+            var lastPollMs = Interlocked.Read(ref this.lastRuntimePollTickMs);
+            if (!dirty && nowMs - lastPollMs < 500)
+                return;
+
+            Interlocked.Exchange(ref this.lastRuntimePollTickMs, nowMs);
+            var effectsEnabled = ReShadeRuntimeDofReader.EffectsEnabled(runtime);
+            if (!effectsEnabled)
+            {
+                lock (this.gate)
+                    this.lastEffectsEnabled = false;
+                Interlocked.Exchange(ref this.runtimeInspectionDirty, 0);
+                return;
+            }
+
+            bool needsProfileRead;
+            lock (this.gate)
+                needsProfileRead = dirty || this.lastEffectsEnabled != true || this.lastEnabledTechniqueCount is null;
+
+            if (!needsProfileRead)
+                return;
+
+            var profile = ReShadeRuntimeDofReader.Read(runtime);
+            if (profile.Loading)
+            {
+                Interlocked.Exchange(ref this.runtimeInspectionDirty, 1);
+                return;
+            }
+
+            this.UpdateRuntimeProfileObservation(profile, effectsEnabled: true);
+            Interlocked.Exchange(ref this.runtimeInspectionDirty, 0);
         }
         catch (Exception ex)
         {
             PluginServices.Log.Warning(ex, "Could not inspect ReShade effects state.");
         }
+    }
+
+    private void UpdateRuntimeProfileObservation(ReShadeDofProfile profile, bool effectsEnabled)
+    {
+        lock (this.gate)
+        {
+            this.lastEffectsEnabled = effectsEnabled;
+            if (!profile.Loading && profile.Available)
+            {
+                this.lastActiveDofName = profile.Effects.Length > 0
+                    ? string.Join(" + ", profile.Effects.Select(e => e.Name).Distinct())
+                    : null;
+                this.lastEnabledTechniqueCount = profile.ActiveTechniques.Count;
+            }
+        }
+    }
+
+    private void RecordMeasuredFocus(float? measuredFocus)
+    {
+        if (measuredFocus is not { } focus || !float.IsFinite(focus))
+            return;
+
+        lock (this.gate)
+            this.lastMeasuredFocus = focus;
     }
 
     private void TryCompletePostEffectsCapture(nint runtime, ulong rtv, ulong rtvSrgb)
@@ -738,12 +951,20 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
                 return;
             }
             if (request.ObserveFrame(runtime, now,
-                () => this.dofRuntimeApiSupported ? ReShadeRuntimeDofReader.Read(runtime) : ReShadeDofProfile.Unsupported,
+                () =>
+                {
+                    if (!this.dofRuntimeApiSupported)
+                        return ReShadeDofProfile.Unsupported;
+                    var profile = ReShadeRuntimeDofReader.Read(runtime);
+                    this.UpdateRuntimeProfileObservation(profile, effectsEnabled: true);
+                    return profile;
+                },
                 () => this.CopyCaptureFrame(request, rtv, rtvSrgb)))
             {
                 this.ClearPendingPostEffectsCaptureRequest(request);
                 Interlocked.Increment(ref this.postEffectsCaptureCompletedCount);
                 var snapshot = request.LastReadinessSnapshot;
+                this.RecordMeasuredFocus(snapshot?.MeasuredFocus);
                 PluginServices.Log.Information(
                     "Verified ReShade post-effects capture completed: Frames={Frames}, ActiveDof={ActiveDof}, MeasuredFocus={MeasuredFocus}, EarlyLocking={EarlyLocking}.",
                     snapshot?.CurrentFrames ?? 0,
@@ -753,6 +974,7 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
             }
             else if (!request.Task.IsCompleted && request.LastReadinessSnapshot is { } snap)
             {
+                this.RecordMeasuredFocus(snap.MeasuredFocus);
                 if (!snap.Loading && request.TryMarkInitialProfileLogged())
                 {
                     PluginServices.Log.Information(
@@ -861,6 +1083,7 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
             {
                 Volatile.Read(ref this.pendingPostEffectsCaptureRequest)?.Invalidate(runtime, Stopwatch.GetElapsedTime(0));
                 Volatile.Read(ref this.pendingRecovery)?.Invalidate(runtime);
+                Interlocked.Exchange(ref this.runtimeInspectionDirty, 1);
             }
             var total = Interlocked.Increment(ref this.totalEventCount);
             switch (eventType)

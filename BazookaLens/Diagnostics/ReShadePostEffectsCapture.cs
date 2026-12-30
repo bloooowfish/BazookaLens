@@ -82,12 +82,13 @@ internal sealed class ReShadePostEffectsCaptureRequest
         bool unchangedResolution = false,
         int cleanCaptureFrames = 0,
         Action<ReShadeReadinessSnapshot>? onReadinessUpdated = null,
-        Action<bool>? onCleanCaptureGateChanged = null)
+        Action<bool>? onCleanCaptureGateChanged = null,
+        ReShadeWaitPolicy waitPolicy = ReShadeWaitPolicy.Auto)
     {
         this.Region = region;
         this.ExpectedTexture = expectedTexture;
         this.ExpectedWindow = expectedWindow;
-        this.readiness = waitForReadiness ? new ReShadeCaptureReadiness(extraFrames, unchangedResolution) : null;
+        this.readiness = waitForReadiness ? new ReShadeCaptureReadiness(extraFrames, unchangedResolution, waitPolicy) : null;
         this.cleanCaptureFrames = Math.Max(0, cleanCaptureFrames);
         this.onReadinessUpdated = onReadinessUpdated;
         this.onCleanCaptureGateChanged = onCleanCaptureGateChanged;

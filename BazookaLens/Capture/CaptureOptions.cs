@@ -1,3 +1,5 @@
+using BazookaLens.Diagnostics;
+
 namespace BazookaLens.Capture;
 
 internal sealed record CaptureOptions(
@@ -5,4 +7,5 @@ internal sealed record CaptureOptions(
     bool HideGameUi,
     CaptureRegion? Region,
     double Scale = 1.0,
-    int ExtraWaitFrames = 0);
+    int ExtraWaitFrames = 0,
+    ReShadeWaitPolicy WaitPolicy = ReShadeWaitPolicy.Auto);

@@ -379,4 +379,85 @@ public sealed class ReShadeCaptureReadinessTests
         Assert.True(readiness.IsDelayMet);
         Assert.Equal(10, readiness.Snapshot.RequiredStableSamples);
     }
+
+    [Theory]
+    [InlineData("Fast", true, new[] { "Levels", "CAS" }, 3)]
+    [InlineData("Auto", true, new[] { "Levels", "CAS" }, 3)]
+    [InlineData("Long", true, new[] { "Levels", "CAS" }, 10)]
+    [InlineData("Fast", false, new[] { "Levels", "CAS" }, 15)]
+    [InlineData("Auto", false, new[] { "Levels", "CAS" }, 30)]
+    [InlineData("Long", false, new[] { "Levels", "CAS" }, 60)]
+    [InlineData("Fast", true, new[] { "Levels", "MXAO" }, 10)]
+    [InlineData("Auto", true, new[] { "Levels", "MXAO" }, 15)]
+    [InlineData("Long", true, new[] { "Levels", "MXAO" }, 60)]
+    [InlineData("Fast", false, new[] { "RTGI" }, 30)]
+    [InlineData("Auto", false, new[] { "RTGI" }, 120)]
+    [InlineData("Long", false, new[] { "RTGI" }, 240)]
+    public void NonDofReadinessUsesWaitPolicyAndTechniqueCatalogBudget(
+        string policyName,
+        bool unchangedResolution,
+        string[] enabledTechniques,
+        int expectedFrames)
+    {
+        var policy = Enum.Parse<ReShadeWaitPolicy>(policyName);
+        using var readiness = new ReShadeCaptureReadiness(0, unchangedResolution, policy);
+        var profile = new ReShadeDofProfile(true, false, [], enabledTechniques);
+
+        for (var i = 1; i < expectedFrames; i++)
+            Assert.False(readiness.Observe(1, Time(i), profile, _ => null));
+
+        Assert.True(readiness.Observe(1, Time(expectedFrames), profile, _ => null));
+        Assert.Equal(expectedFrames, readiness.Snapshot.TargetFrames);
+    }
+
+    [Theory]
+    [InlineData("Fast", 120)]
+    [InlineData("Auto", 360)]
+    [InlineData("Long", 720)]
+    public void UnsupportedRuntimeUsesWaitPolicyBudget(string policyName, int expectedFrames)
+    {
+        var policy = Enum.Parse<ReShadeWaitPolicy>(policyName);
+        using var readiness = new ReShadeCaptureReadiness(0, unchangedResolution: false, policy);
+
+        for (var i = 1; i < expectedFrames; i++)
+            Assert.False(readiness.Observe(1, Time(i), ReShadeDofProfile.Unsupported, _ => null));
+
+        Assert.True(readiness.Observe(1, Time(expectedFrames), ReShadeDofProfile.Unsupported, _ => null));
+    }
+
+    [Fact]
+    public void LongWaitPolicyRequiresExtraStabilityForActiveDofEarlyLock()
+    {
+        using var autoReadiness = new ReShadeCaptureReadiness(0, unchangedResolution: false, ReShadeWaitPolicy.Auto);
+        using var longReadiness = new ReShadeCaptureReadiness(0, unchangedResolution: false, ReShadeWaitPolicy.Long);
+
+        int autoAccepted = 0;
+        int longAccepted = 0;
+        for (var i = 1; i <= 120; i++)
+        {
+            if (autoAccepted == 0 && autoReadiness.Observe(1, Time(i), Adof, _ => 0.1f))
+                autoAccepted = i;
+            if (longAccepted == 0 && longReadiness.Observe(1, Time(i), Adof, _ => 0.1f))
+                longAccepted = i;
+        }
+
+        Assert.InRange(autoAccepted, 32, 35);
+        Assert.InRange(longAccepted, 62, 70);
+        Assert.True(longAccepted > autoAccepted);
+    }
+
+    [Fact]
+    public void EnablingTemporalTechniqueResetsNonDofReadinessAndExtendsWarmup()
+    {
+        using var readiness = new ReShadeCaptureReadiness(0, unchangedResolution: true, ReShadeWaitPolicy.Auto);
+        var stateless = new ReShadeDofProfile(true, false, [], ["Levels"]);
+        var temporal = new ReShadeDofProfile(true, false, [], ["Levels", "MXAO"]);
+
+        Assert.False(readiness.Observe(1, Time(1), stateless, _ => null));
+        Assert.False(readiness.Observe(1, Time(2), stateless, _ => null));
+        // Switching to a temporal technique resets frame count and switches target to 15 frames.
+        Assert.False(readiness.Observe(1, Time(3), temporal, _ => null));
+        Assert.Equal(1, readiness.Frames);
+        Assert.Equal(15, readiness.Snapshot.TargetFrames);
+    }
 }

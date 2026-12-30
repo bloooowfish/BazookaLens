@@ -10,6 +10,8 @@ namespace BazookaLens.Capture;
 
 internal sealed class CaptureCoordinator
 {
+    internal const string ReShadeFinishEffectsSource = "ReShadeFinishEffects";
+
     private readonly SemaphoreSlim operationGate = new(1, 1);
     private readonly object uiTransactionLock = new();
     private readonly ViewportCaptureService viewportCaptureService;
@@ -19,6 +21,9 @@ internal sealed class CaptureCoordinator
     private readonly CaptureProgressState? progressState;
     private readonly Action? onShutterCaptured;
     private readonly Func<bool>? isProgressHudEnabled;
+    private readonly AsyncCaptureSaveQueue? saveQueue;
+    private readonly Func<int>? jpegQualityProvider;
+    private readonly Func<bool>? autoCopyFileProvider;
     private long operationSequence;
     private bool unloadRequested;
 
@@ -29,7 +34,10 @@ internal sealed class CaptureCoordinator
         ReShadeEventBridge reShadeEventBridge,
         CaptureProgressState? progressState = null,
         Action? onShutterCaptured = null,
-        Func<bool>? isProgressHudEnabled = null)
+        Func<bool>? isProgressHudEnabled = null,
+        AsyncCaptureSaveQueue? saveQueue = null,
+        Func<int>? jpegQualityProvider = null,
+        Func<bool>? autoCopyFileProvider = null)
     {
         this.viewportCaptureService = viewportCaptureService;
         this.uiVisibilityController = uiVisibilityController;
@@ -38,19 +46,46 @@ internal sealed class CaptureCoordinator
         this.progressState = progressState;
         this.onShutterCaptured = onShutterCaptured;
         this.isProgressHudEnabled = isProgressHudEnabled;
+        this.saveQueue = saveQueue;
+        this.jpegQualityProvider = jpegQualityProvider;
+        this.autoCopyFileProvider = autoCopyFileProvider;
     }
 
-    public async Task<CaptureResult> CaptureAsync(CaptureOptions options, CancellationToken cancellationToken = default)
+    public Task<CaptureResult> CaptureAsync(CaptureOptions options, CancellationToken cancellationToken = default)
     {
+        return this.CaptureAsync(options, CancellationToken.None, cancellationToken);
+    }
+
+    public async Task<CaptureResult> CaptureAsync(
+        CaptureOptions options,
+        CancellationToken userCancelToken,
+        CancellationToken unloadToken)
+    {
+        if (this.saveQueue is { IsFull: true })
+            throw new InvalidOperationException("Save queue is full. Wait for pending saves to finish.");
+
         var operationId = Interlocked.Increment(ref this.operationSequence);
-        await this.operationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        using var gateCts = CancellationTokenSource.CreateLinkedTokenSource(userCancelToken, unloadToken);
         try
         {
-            this.ThrowIfUnloadRequested(cancellationToken);
+            await this.operationGate.WaitAsync(gateCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (userCancelToken.IsCancellationRequested && !unloadToken.IsCancellationRequested)
+        {
+            throw new CaptureUserCanceledException();
+        }
+
+        try
+        {
+            this.ThrowIfUnloadRequested(unloadToken);
+            if (userCancelToken.IsCancellationRequested)
+                throw new CaptureUserCanceledException();
+
             options = options with
             {
                 Scale = CaptureScalePolicy.NormalizeOrThrow(options.Scale),
                 ExtraWaitFrames = Math.Clamp(options.ExtraWaitFrames, 0, ReShadeCaptureReadiness.MaxExtraFrames),
+                WaitPolicy = Enum.IsDefined(options.WaitPolicy) ? options.WaitPolicy : ReShadeWaitPolicy.Auto,
             };
             var scaled = RequiresScaledCapture(options);
             var captureOptions = scaled ? CreateScaledCaptureOptions(options) : options;
@@ -58,10 +93,20 @@ internal sealed class CaptureCoordinator
             var preparedSave = this.viewportCaptureService.PrepareSave(captureOptions);
             this.TryAutoStartReShadeEventBridge(operationId, options);
             if (scaled)
-                return await this.resizeProbeService.RunExclusiveAsync(
-                    () => this.CaptureAndRestoreAsync(operationId, options, captureOptions, preparedSave, true, cancellationToken),
-                    cancellationToken).ConfigureAwait(false);
-            return await this.CaptureAndRestoreAsync(operationId, options, captureOptions, preparedSave, false, cancellationToken).ConfigureAwait(false);
+            {
+                try
+                {
+                    return await this.resizeProbeService.RunExclusiveAsync(
+                        () => this.CaptureAndRestoreAsync(operationId, options, captureOptions, preparedSave, true, userCancelToken, unloadToken),
+                        gateCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException ex) when (ex is not CaptureUserCanceledException && userCancelToken.IsCancellationRequested && !unloadToken.IsCancellationRequested)
+                {
+                    throw new CaptureUserCanceledException();
+                }
+            }
+
+            return await this.CaptureAndRestoreAsync(operationId, options, captureOptions, preparedSave, false, userCancelToken, unloadToken).ConfigureAwait(false);
         }
         finally
         {
@@ -71,18 +116,28 @@ internal sealed class CaptureCoordinator
     }
 
     private async Task<CaptureResult> CaptureAndRestoreAsync(
-        long operationId, CaptureOptions originalOptions, CaptureOptions captureOptions,
-        PreparedCaptureSave preparedSave, bool scaled, CancellationToken cancellationToken)
+        long operationId,
+        CaptureOptions originalOptions,
+        CaptureOptions captureOptions,
+        PreparedCaptureSave preparedSave,
+        bool scaled,
+        CancellationToken userCancelToken,
+        CancellationToken unloadToken)
     {
         ResizeProbeTarget? source = null;
         ResizeProbeTarget? resolvedTarget = null;
         var resized = false;
         var uiHideAttempted = false;
         var usedPostEffects = false;
+        var shutterFired = false;
+        CaptureRecovery? completedRecovery = null;
         nint window = 0;
         string captureSource = "Viewport";
         Stopwatch? upscaleStopwatch = null;
         TimeSpan? upscaleReloadDuration = null;
+
+        using var acquireCts = CancellationTokenSource.CreateLinkedTokenSource(userCancelToken, unloadToken);
+        var acquireToken = acquireCts.Token;
 
         try
         {
@@ -113,7 +168,7 @@ internal sealed class CaptureCoordinator
                     }
 
                     ValidateCaptureRegionAgainstTarget(captureOptions, target);
-                    cancellationToken.ThrowIfCancellationRequested();
+                    acquireToken.ThrowIfCancellationRequested();
                     this.progressState?.BeginCapture((int)source.Width, (int)source.Height, (int)target.Width, (int)target.Height);
                     try
                     {
@@ -122,7 +177,7 @@ internal sealed class CaptureCoordinator
                             // Record ownership before the presentation delay, so cancellation
                             // during that delay cannot lose the UI restore transaction.
                             uiHideAttempted = true;
-                            await this.BeginHideGameUiAsync(operationId, cancellationToken).ConfigureAwait(false);
+                            await this.BeginHideGameUiAsync(operationId, acquireToken).ConfigureAwait(false);
                         }
                         if (scaled)
                         {
@@ -130,25 +185,31 @@ internal sealed class CaptureCoordinator
                             upscaleStopwatch = Stopwatch.StartNew();
                             await PluginServices.Framework.RunOnFrameworkThread(() =>
                             {
-                                cancellationToken.ThrowIfCancellationRequested();
+                                acquireToken.ThrowIfCancellationRequested();
                                 ResizeProbeService.ApplyDeviceTarget(target);
                                 resized = true;
                             }).ConfigureAwait(false);
-                            var reached = await ResizeProbeService.WaitForPresentationTargetAsync(target, cancellationToken).ConfigureAwait(false);
+                            var reached = await ResizeProbeService.WaitForPresentationTargetAsync(target, acquireToken).ConfigureAwait(false);
                             if (!reached.Reached)
                                 throw new InvalidOperationException($"Capture resolution {target.Width}x{target.Height} was not reached. No image was saved.");
-                            if (ReShadePostEffectsCapturePolicy.ShouldTryPostEffectsCaptureWithoutResize(originalOptions.Timing, this.reShadeEventBridge.IsActive))
+                            var willTryPostEffects = ReShadePostEffectsCapturePolicy.ShouldTryPostEffectsCaptureWithoutResize(
+                                originalOptions.Timing,
+                                this.reShadeEventBridge.IsActive);
+                            if (willTryPostEffects)
                             {
                                 this.progressState?.SetPresetName(this.reShadeEventBridge.LastPresetPath);
                                 this.progressState?.SetStage(CaptureProgressStage.WaitingForReShadeReload, "Waiting for ReShade...");
                             }
-                            var settled = await ResizeProbeService.WaitForPresentationTargetSettleAsync(target,
-                                ScaledCaptureTimingPolicy.PresentationSettleTicks, ScaledCaptureTimingPolicy.PresentationStableTicks,
-                                cancellationToken).ConfigureAwait(false);
+                            var (settleTicks, stableTicks) = ScaledCaptureTimingPolicy.GetSettleTicks(willTryPostEffects);
+                            var settled = await ResizeProbeService.WaitForPresentationTargetSettleAsync(
+                                target,
+                                settleTicks,
+                                stableTicks,
+                                acquireToken).ConfigureAwait(false);
                             if (!settled.Ready)
                                 throw new InvalidOperationException($"Capture resolution did not settle: {settled.State.ToSummary()}. No image was saved.");
                         }
-                        await this.viewportCaptureService.ValidateOptionsAsync(captureOptions, cancellationToken).ConfigureAwait(false);
+                        await this.viewportCaptureService.ValidateOptionsAsync(captureOptions, acquireToken).ConfigureAwait(false);
                         if (ReShadePostEffectsCapturePolicy.ShouldTryPostEffectsCaptureWithoutResize(originalOptions.Timing, this.reShadeEventBridge.IsActive))
                         {
                             this.progressState?.SetPresetName(this.reShadeEventBridge.LastPresetPath);
@@ -199,15 +260,17 @@ internal sealed class CaptureCoordinator
                                     if (hide)
                                         this.progressState.SetStage(CaptureProgressStage.CapturingCleanFrame, "Capturing clean frame...");
                                 },
-                                onPresetPathChanged: p => this.progressState?.SetPresetName(p));
+                                onPresetPathChanged: p => this.progressState?.SetPresetName(p),
+                                waitPolicy: originalOptions.WaitPolicy);
                             try
                             {
                                 usedPostEffects = true;
                                 var texture = await this.reShadeEventBridge.WaitForPostEffectsCaptureAsync(request,
-                                    ReShadePostEffectsCapturePolicy.CaptureTimeout, cancellationToken).ConfigureAwait(false);
-                                captureSource = TextureCaptureSavePolicy.ReShadeFinishEffectsSource;
+                                    ReShadePostEffectsCapturePolicy.CaptureTimeout, acquireToken).ConfigureAwait(false);
+                                captureSource = ReShadeFinishEffectsSource;
+                                shutterFired = true;
                                 this.NotifyShutterCaptured();
-                                return (Dalamud.Interface.Textures.TextureWraps.IDalamudTextureWrap)texture;
+                                return new OwnedTextureFrame(texture);
                             }
                             catch (ReShadeEffectsDisabledException)
                             {
@@ -217,16 +280,17 @@ internal sealed class CaptureCoordinator
                             finally { this.reShadeEventBridge.CancelPostEffectsCapture(request); }
                         }
                         if (originalOptions.ExtraWaitFrames > 0)
-                            await PluginServices.Framework.DelayTicks(originalOptions.ExtraWaitFrames, cancellationToken).ConfigureAwait(false);
+                            await PluginServices.Framework.DelayTicks(originalOptions.ExtraWaitFrames, acquireToken).ConfigureAwait(false);
                         if (this.isProgressHudEnabled?.Invoke() == true)
                         {
                             this.progressState?.SetHideHudForCleanCapture(true);
                             this.progressState?.SetStage(CaptureProgressStage.CapturingCleanFrame, "Capturing clean frame...");
-                            await PluginServices.Framework.DelayTicks(Math.Max(2, CaptureUiHideTimingPolicy.GameUiHidePresentationDelayTicks), cancellationToken).ConfigureAwait(false);
+                            await PluginServices.Framework.DelayTicks(Math.Max(2, CaptureUiHideTimingPolicy.GameUiHidePresentationDelayTicks), acquireToken).ConfigureAwait(false);
                         }
-                        var viewportTexture = await this.viewportCaptureService.CaptureTextureAsync(captureOptions, cancellationToken).ConfigureAwait(false);
+                        var viewportTexture = await this.viewportCaptureService.CaptureTextureAsync(captureOptions, acquireToken).ConfigureAwait(false);
+                        shutterFired = true;
                         this.NotifyShutterCaptured();
-                        return viewportTexture;
+                        return new OwnedTextureFrame(viewportTexture);
                     }
                     finally
                     {
@@ -243,9 +307,11 @@ internal sealed class CaptureCoordinator
                             this.progressState?.SetStage(CaptureProgressStage.RestoringResolution, $"Restoring {source.Width}x{source.Height}...");
                             await PluginServices.Framework.RunOnFrameworkThread(() => ResizeProbeService.ApplyDeviceTarget(source)).ConfigureAwait(false);
                             var restored = await ResizeProbeService.WaitForPresentationTargetAsync(source, CancellationToken.None).ConfigureAwait(false);
+                            var waitForReShadeRecovery = usedPostEffects ||
+                                ReShadePostEffectsCapturePolicy.ShouldTryPostEffectsCaptureWithoutResize(originalOptions.Timing, this.reShadeEventBridge.IsActive);
                             if (!restored.Reached)
                                 warnings.Add("Original resolution could not be restored. Use /blens restore-display.");
-                            else if (ShouldWaitForReShadeRestoreStabilization(usedPostEffects, this.reShadeEventBridge.IsActive, cancellationToken))
+                            else if (ShouldWaitForReShadeRestoreStabilization(waitForReShadeRecovery, this.reShadeEventBridge.IsActive, unloadToken))
                             {
                                 try
                                 {
@@ -281,19 +347,68 @@ internal sealed class CaptureCoordinator
                         }
                     }
                     var recovery = new CaptureRecovery(resized, warnings.ToArray());
+                    completedRecovery = recovery;
                     PluginServices.Log.Information("Capture operation {OperationId} recovery: {Recovery}", operationId, recovery.Summary);
                     if (recovery.HasWarnings)
                         PluginServices.ChatGui.PrintError($"Bazooka Lens recovery: {recovery.Summary}");
                     return recovery;
                 },
-                async (texture, recovery) =>
+                async (frame, recovery) =>
                 {
+                    // Once shutterFired is true, user cancellation is ignored; only plugin unload cancels saving.
+                    this.progressState?.SetStage(CaptureProgressStage.SavingImage, "Reading frame...");
+                    var rawFrame = await this.viewportCaptureService.ReadbackRawFrameAsync(frame.RequireTexture(), unloadToken).ConfigureAwait(false);
+                    // Release the D3D11 texture immediately once CPU readback completes (idempotent with CaptureWorkflow finally).
+                    frame.Dispose();
+
+                    var outputWidth = captureOptions.Region?.Width ?? (resolvedTarget is not null ? (int)resolvedTarget.Width : rawFrame.Width);
+                    var outputHeight = captureOptions.Region?.Height ?? (resolvedTarget is not null ? (int)resolvedTarget.Height : rawFrame.Height);
+                    var jpegQuality = Math.Clamp(
+                        this.jpegQualityProvider?.Invoke() ?? Configuration.DefaultJpegQuality,
+                        Configuration.MinJpegQuality,
+                        Configuration.MaxJpegQuality);
+                    var autoCopyFile = this.autoCopyFileProvider?.Invoke() ?? false;
+
+                    if (this.saveQueue is not null)
+                    {
+                        var job = new CaptureSaveJob(
+                            rawFrame,
+                            preparedSave,
+                            recovery,
+                            captureSource,
+                            outputWidth,
+                            outputHeight,
+                            jpegQuality,
+                            autoCopyFile);
+                        if (this.saveQueue.TryEnqueue(job, out _))
+                        {
+                            PluginServices.Log.Information(
+                                "Capture operation {OperationId} queued raw frame for background save: OutputPath={OutputPath}, Pending={PendingCount}",
+                                operationId,
+                                preparedSave.OutputPath,
+                                this.saveQueue.PendingCount);
+                            return new CaptureResult(preparedSave.OutputPath, recovery, captureSource, outputWidth, outputHeight, QueuedForSave: true);
+                        }
+
+                        PluginServices.Log.Warning(
+                            "Capture operation {OperationId} background save queue could not accept job; falling back to synchronous save.",
+                            operationId);
+                    }
+
                     this.progressState?.SetStage(CaptureProgressStage.SavingImage, "Saving image...");
-                    var output = await this.viewportCaptureService.SaveTextureAsync(texture, preparedSave, captureSource, cancellationToken).ConfigureAwait(false);
-                    var outputWidth = captureOptions.Region?.Width ?? (resolvedTarget is not null ? (int)resolvedTarget.Width : 0);
-                    var outputHeight = captureOptions.Region?.Height ?? (resolvedTarget is not null ? (int)resolvedTarget.Height : 0);
-                    return new CaptureResult(output, recovery, captureSource, outputWidth, outputHeight);
+                    var output = await this.viewportCaptureService.SaveRawFrameAsync(rawFrame, preparedSave, jpegQuality, unloadToken).ConfigureAwait(false);
+                    if (autoCopyFile && !ClipboardService.TryCopyFileToClipboard(output, out var clipError))
+                        PluginServices.Log.Warning("Auto-copy file to clipboard failed: {Error}", clipError ?? "<unknown>");
+                    return new CaptureResult(output, recovery, captureSource, outputWidth, outputHeight, QueuedForSave: false);
                 }).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!shutterFired && userCancelToken.IsCancellationRequested && !unloadToken.IsCancellationRequested)
+        {
+            PluginServices.Log.Information(
+                "Capture operation {OperationId} canceled by user; recovery={Recovery}",
+                operationId,
+                completedRecovery?.Summary ?? "<none>");
+            throw new CaptureUserCanceledException(completedRecovery);
         }
         finally
         {
@@ -354,12 +469,25 @@ internal sealed class CaptureCoordinator
     private static bool ShouldWaitForReShadeRestoreStabilization(
         bool usedPostEffectsCapture,
         bool reShadeBridgeActive,
-        CancellationToken operationToken)
+        CancellationToken unloadToken)
+    {
+        return ShouldWaitForReShadeRestoreStabilization(
+            usedPostEffectsCapture,
+            reShadeBridgeActive,
+            unloadToken,
+            PluginServices.Framework.IsFrameworkUnloading);
+    }
+
+    internal static bool ShouldWaitForReShadeRestoreStabilization(
+        bool usedPostEffectsCapture,
+        bool reShadeBridgeActive,
+        CancellationToken unloadToken,
+        bool isFrameworkUnloading)
     {
         return usedPostEffectsCapture &&
             reShadeBridgeActive &&
-            !operationToken.IsCancellationRequested &&
-            !PluginServices.Framework.IsFrameworkUnloading;
+            !unloadToken.IsCancellationRequested &&
+            !isFrameworkUnloading;
     }
 
     private void TryAutoStartReShadeEventBridge(long operationId, CaptureOptions options)
@@ -522,6 +650,19 @@ internal sealed class CaptureCoordinator
         {
             if (this.unloadRequested)
                 throw new OperationCanceledException("Plugin unload requested.", cancellationToken);
+        }
+    }
+
+    private sealed class OwnedTextureFrame(Dalamud.Interface.Textures.TextureWraps.IDalamudTextureWrap texture) : IDisposable
+    {
+        private Dalamud.Interface.Textures.TextureWraps.IDalamudTextureWrap? texture = texture;
+
+        public Dalamud.Interface.Textures.TextureWraps.IDalamudTextureWrap RequireTexture()
+            => this.texture ?? throw new ObjectDisposedException(nameof(OwnedTextureFrame));
+
+        public void Dispose()
+        {
+            Interlocked.Exchange(ref this.texture, null)?.Dispose();
         }
     }
 }

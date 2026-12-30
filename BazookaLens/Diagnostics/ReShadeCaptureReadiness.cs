@@ -2,12 +2,33 @@ namespace BazookaLens.Diagnostics;
 
 internal readonly record struct ReShadeDofState(string Name, float Blend, ulong FocusView, string EffectFile = "", ulong Technique = 0);
 
-internal sealed record ReShadeDofProfile(bool Available, bool Loading, ReShadeDofState[] Effects)
+internal sealed record ReShadeDofProfile(
+    bool Available,
+    bool Loading,
+    ReShadeDofState[] Effects,
+    string[]? EnabledTechniques = null)
 {
-    public static readonly ReShadeDofProfile Unsupported = new(false, false, []);
+    public static readonly ReShadeDofProfile Unsupported = new(false, false, [], []);
 
-    public int WarmupFrames => !this.Available ? 720 : Math.Max(60,
-        this.Effects.Select(effect => ReShadeCaptureReadiness.FramesToConverge(effect.Blend)).DefaultIfEmpty(120).Max());
+    public IReadOnlyList<string> ActiveTechniques => this.EnabledTechniques ?? [];
+
+    public bool AllTechniquesStateless => ReShadeStatelessTechniqueCatalog.AreAllStateless(this.EnabledTechniques);
+
+    public int WarmupFrames => this.GetWarmupFrames(ReShadeWaitPolicy.Auto, unchangedResolution: false);
+
+    public int GetWarmupFrames(ReShadeWaitPolicy waitPolicy, bool unchangedResolution)
+    {
+        if (!this.Available || this.Effects.Length == 0)
+        {
+            return ReShadeStatelessTechniqueCatalog.ComputeNonDofWarmupFrames(
+                waitPolicy,
+                runtimeSupported: this.Available,
+                allTechniquesStateless: this.AllTechniquesStateless,
+                unchangedResolution: unchangedResolution);
+        }
+
+        return Math.Max(60, this.Effects.Select(effect => ReShadeCaptureReadiness.FramesToConverge(effect.Blend)).Max());
+    }
 }
 
 internal readonly record struct ReShadeReadinessSnapshot(
@@ -34,8 +55,14 @@ internal sealed class ReShadeCaptureReadiness : IDisposable
     internal const int EarlyLockRequiredIdenticalSamples = 10;
     internal static readonly TimeSpan EarlyLockMinDuration = TimeSpan.FromMilliseconds(500);
     internal static readonly TimeSpan EarlyLockSettledMinDuration = TimeSpan.FromMilliseconds(250);
+    internal const int LongPolicyRequiredStableSamples = 20;
+    internal const int LongPolicyEarlyLockMinFrames = 60;
+    internal const int LongPolicyEarlyLockRequiredIdenticalSamples = 20;
+    internal static readonly TimeSpan LongPolicyEarlyLockMinDuration = TimeSpan.FromMilliseconds(1000);
     private const string DefaultReason = "Waiting for matching ReShade output";
     private readonly int extraFrames;
+    private readonly ReShadeWaitPolicy waitPolicy;
+    private readonly bool unchangedResolution;
     private readonly Dictionary<ReShadeDofState, ReShadeFocusReadback> readbacks = [];
     private readonly Dictionary<ReShadeDofState, FocusHistory> histories = [];
     private sealed class FocusHistory
@@ -61,10 +88,15 @@ internal sealed class ReShadeCaptureReadiness : IDisposable
     private int? automaticReadyFrame;
     private TimeSpan lastReset;
 
-    public ReShadeCaptureReadiness(int extraFrames, bool unchangedResolution = false)
+    public ReShadeCaptureReadiness(
+        int extraFrames,
+        bool unchangedResolution = false,
+        ReShadeWaitPolicy waitPolicy = ReShadeWaitPolicy.Auto)
     {
+        this.unchangedResolution = unchangedResolution;
         this.allowShortWait = unchangedResolution;
         this.extraFrames = Math.Clamp(extraFrames, 0, MaxExtraFrames);
+        this.waitPolicy = Enum.IsDefined(waitPolicy) ? waitPolicy : ReShadeWaitPolicy.Auto;
         this.Snapshot = CreateDefaultSnapshot(this.Reason);
     }
 
@@ -129,7 +161,20 @@ internal sealed class ReShadeCaptureReadiness : IDisposable
         }
 
         this.Frames++;
-        var warmup = current.WarmupFrames;
+        var warmup = current.GetWarmupFrames(this.waitPolicy, this.unchangedResolution);
+        var requiredStableSamplesForPolicy = this.waitPolicy == ReShadeWaitPolicy.Long
+            ? LongPolicyRequiredStableSamples
+            : RequiredStableSamples;
+        var earlyLockMinFramesForPolicy = this.waitPolicy == ReShadeWaitPolicy.Long
+            ? LongPolicyEarlyLockMinFrames
+            : EarlyLockMinFrames;
+        var earlyLockRequiredSamplesForPolicy = this.waitPolicy == ReShadeWaitPolicy.Long
+            ? LongPolicyEarlyLockRequiredIdenticalSamples
+            : EarlyLockRequiredIdenticalSamples;
+        var earlyLockMinDurationForPolicy = this.waitPolicy == ReShadeWaitPolicy.Long
+            ? LongPolicyEarlyLockMinDuration
+            : EarlyLockMinDuration;
+
         bool allStable = true;
         bool unchanged = this.allowShortWait && current.Available && current.Effects.Length > 0;
         bool anySample = current.Effects.Length == 0;
@@ -145,9 +190,14 @@ internal sealed class ReShadeCaptureReadiness : IDisposable
             if (sample(effect) is { } focus)
             {
                 anySample = true;
-                if (focus != history.Last || this.Frames - history.LastFrame > RequiredStableSamples)
+                if (focus != history.Last || this.Frames - history.LastFrame > requiredStableSamplesForPolicy)
                     history.UnchangedSince = now;
-                UpdateBandHistory(history, focus, now, this.Frames - history.LastFrame > RequiredStableSamples);
+                UpdateBandHistory(
+                    history,
+                    focus,
+                    now,
+                    this.Frames - history.LastFrame > requiredStableSamplesForPolicy,
+                    earlyLockRequiredSamplesForPolicy + 1);
                 history.IdenticalStreak = history.BandStreak;
                 history.Stable = Valid(focus) && Valid(history.Last) &&
                     FocusIsStable(history.Last, focus, effect.Blend)
@@ -157,20 +207,21 @@ internal sealed class ReShadeCaptureReadiness : IDisposable
             }
             if (measuredFocus is null && Valid(history.Last))
                 measuredFocus = history.Last;
-            allStable &= history.Stable >= RequiredStableSamples || history.BandStreak >= RequiredStableSamples;
+            allStable &= history.Stable >= requiredStableSamplesForPolicy || history.BandStreak >= requiredStableSamplesForPolicy;
             unchanged &= history.Last > 0 && now - history.BandSettledSince >= TimeSpan.FromMilliseconds(250);
             allBitLocked &= history.Last > 0 &&
-                history.BandStreak >= EarlyLockRequiredIdenticalSamples &&
+                history.BandStreak >= earlyLockRequiredSamplesForPolicy &&
                 now - history.BandSettledSince >= EarlyLockSettledMinDuration;
             allPositiveIdentical &= Valid(history.Last) && history.Last > 0 && history.BandStreak > 0;
             minIdenticalStreak = Math.Min(minIdenticalStreak, history.BandStreak);
         }
-        var minimum = unchanged ? RequiredStableSamples : warmup;
+        var minimum = unchanged ? requiredStableSamplesForPolicy : warmup;
         var earlyLocked = hasDofEffects &&
             allBitLocked &&
-            this.Frames >= EarlyLockMinFrames &&
-            now - this.lastReset >= EarlyLockMinDuration;
-        var eligible = allStable && ((this.Frames >= minimum && now - this.lastReset >= TimeSpan.FromMilliseconds(250)) || earlyLocked);
+            this.Frames >= earlyLockMinFramesForPolicy &&
+            now - this.lastReset >= earlyLockMinDurationForPolicy;
+        var minDurationMet = !hasDofEffects || now - this.lastReset >= TimeSpan.FromMilliseconds(250);
+        var eligible = allStable && ((this.Frames >= minimum && minDurationMet) || earlyLocked);
         if (!eligible)
             this.automaticReadyFrame = null;
         else
@@ -196,14 +247,16 @@ internal sealed class ReShadeCaptureReadiness : IDisposable
         var inExtraDelay = ready && this.extraFrames > 0;
 
         if (!ready)
-            this.Reason = $"Waiting for focus stability ({this.Frames}/{minimum} frames)";
+            this.Reason = hasDofEffects
+                ? $"Waiting for focus stability ({this.Frames}/{minimum} frames)"
+                : $"Settling ReShade ({this.Frames}/{minimum} frames)";
         else
             this.Reason = additional < this.extraFrames ? $"Additional capture delay ({additional}/{this.extraFrames} frames)" : "Checking capture frame";
 
-        var isEarlyLocking = hasDofEffects && !inExtraDelay && allPositiveIdentical && (minimum > EarlyLockMinFrames || earlyLocked);
+        var isEarlyLocking = hasDofEffects && !inExtraDelay && allPositiveIdentical && (minimum > earlyLockMinFramesForPolicy || earlyLocked);
         var stableSamples = hasDofEffects && !inExtraDelay ? minIdenticalStreak : 0;
         var requiredStableSamples = hasDofEffects && !inExtraDelay
-            ? (isEarlyLocking ? EarlyLockRequiredIdenticalSamples : RequiredStableSamples)
+            ? (isEarlyLocking ? earlyLockRequiredSamplesForPolicy : requiredStableSamplesForPolicy)
             : 0;
         var snapshotCurrentFrames = inExtraDelay ? Math.Min(additional, this.extraFrames) : this.Frames;
         var snapshotTargetFrames = inExtraDelay ? this.extraFrames : minimum;
@@ -275,7 +328,7 @@ internal sealed class ReShadeCaptureReadiness : IDisposable
     private static bool IsWithinQuantizationBand(float minValue, float maxValue) =>
         maxValue - minValue <= QuantizationBandTolerance(maxValue);
 
-    private static void UpdateBandHistory(FocusHistory history, float focus, TimeSpan now, bool sampleGapExceeded)
+    private static void UpdateBandHistory(FocusHistory history, float focus, TimeSpan now, bool sampleGapExceeded, int maxWindowCount)
     {
         if (!Valid(focus) || focus <= 0f || sampleGapExceeded)
         {
@@ -309,7 +362,6 @@ internal sealed class ReShadeCaptureReadiness : IDisposable
 
         var candidateMin = MathF.Min(history.BandAnchorMin, focus);
         var candidateMax = MathF.Max(history.BandAnchorMax, focus);
-        const int maxWindowCount = EarlyLockRequiredIdenticalSamples + 1;
 
         history.BandWindow.Enqueue((now, focus));
         while (history.BandWindow.Count > maxWindowCount)
@@ -371,7 +423,10 @@ internal sealed class ReShadeCaptureReadiness : IDisposable
     }
 
     private static bool SameProfile(ReShadeDofProfile left, ReShadeDofProfile right) =>
-        left.Available == right.Available && left.Loading == right.Loading && left.Effects.SequenceEqual(right.Effects);
+        left.Available == right.Available &&
+        left.Loading == right.Loading &&
+        left.Effects.SequenceEqual(right.Effects) &&
+        left.ActiveTechniques.SequenceEqual(right.ActiveTechniques, StringComparer.Ordinal);
 
     private void Reset(TimeSpan now)
     {

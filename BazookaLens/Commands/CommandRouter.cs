@@ -439,8 +439,20 @@ internal sealed class CommandRouter
             this.closeRegionEditorForCapture();
             var output = await this.captureCoordinator.CaptureAsync(options, this.unloadToken).ConfigureAwait(false);
 
-            PluginServices.ChatGui.Print($"Bazooka Lens: {output.Message}");
-            PluginServices.Log.Information("Command {CommandId} capture saved: {Path}", commandId, output.OutputPath);
+            if (output.QueuedForSave)
+            {
+                PluginServices.Log.Information("Command {CommandId} capture queued for save: {Path}", commandId, output.OutputPath);
+            }
+            else
+            {
+                PluginServices.ChatGui.Print($"Bazooka Lens: {output.Message}");
+                PluginServices.Log.Information("Command {CommandId} capture saved: {Path}", commandId, output.OutputPath);
+            }
+        }
+        catch (CaptureUserCanceledException)
+        {
+            PluginServices.Log.Information("Command {CommandId} capture canceled by user.", commandId);
+            PluginServices.ChatGui.Print("Bazooka Lens: capture canceled.");
         }
         catch (OperationCanceledException) when (this.unloadToken.IsCancellationRequested)
         {
@@ -468,8 +480,20 @@ internal sealed class CommandRouter
                 .CaptureFromConfiguredSettingsAsync(scaleOverride, requireInteractiveAvailability: false, cancellationToken: this.unloadToken)
                 .ConfigureAwait(false);
 
-            PluginServices.ChatGui.Print($"Bazooka Lens: {output.Message}");
-            PluginServices.Log.Information("Command {CommandId} shoot saved: {Path}", commandId, output.OutputPath);
+            if (output.QueuedForSave)
+            {
+                PluginServices.Log.Information("Command {CommandId} shoot queued for save: {Path}", commandId, output.OutputPath);
+            }
+            else
+            {
+                PluginServices.ChatGui.Print($"Bazooka Lens: {output.Message}");
+                PluginServices.Log.Information("Command {CommandId} shoot saved: {Path}", commandId, output.OutputPath);
+            }
+        }
+        catch (CaptureUserCanceledException)
+        {
+            PluginServices.Log.Information("Command {CommandId} shoot canceled by user.", commandId);
+            PluginServices.ChatGui.Print("Bazooka Lens: capture canceled.");
         }
         catch (OperationCanceledException) when (this.unloadToken.IsCancellationRequested)
         {

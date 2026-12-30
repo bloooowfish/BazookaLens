@@ -1,4 +1,5 @@
 using BazookaLens.Capture;
+using BazookaLens.Diagnostics;
 
 namespace BazookaLens.Tests;
 
@@ -16,6 +17,7 @@ public sealed class CaptureSettingsProviderTests
         Assert.True(options.HideGameUi);
         Assert.Null(options.Region);
         Assert.Equal(2.0, options.Scale);
+        Assert.Equal(ReShadeWaitPolicy.Auto, options.WaitPolicy);
     }
 
     [Fact]
@@ -79,5 +81,14 @@ public sealed class CaptureSettingsProviderTests
         var options = new CaptureSettingsProvider(config).CreateShootOptions(null);
         config.ExtraWaitFrames = 100;
         Assert.Equal(42, options.ExtraWaitFrames);
+    }
+
+    [Fact]
+    public void WaitPolicyIsSnapshottedForTheShot()
+    {
+        var config = new Configuration { WaitPolicy = ReShadeWaitPolicy.Fast };
+        var options = new CaptureSettingsProvider(config).CreateShootOptions(null);
+        config.WaitPolicy = ReShadeWaitPolicy.Long;
+        Assert.Equal(ReShadeWaitPolicy.Fast, options.WaitPolicy);
     }
 }
