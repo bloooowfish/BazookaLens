@@ -3,12 +3,12 @@ using System.Collections.Generic;
 using System.Numerics;
 using BazookaLens.Capture;
 using BazookaLens.Diagnostics;
+using BazookaLens.Localization;
 using BazookaLens.UI;
 using BazookaLens.UI.State;
 using BazookaLens.UI.Theme;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
-using Dalamud.Interface.Components;
 
 namespace BazookaLens.Windows.Sections;
 
@@ -16,8 +16,6 @@ internal static class RegionAndGuidesSectionRenderer
 {
     private const float LogicalNumberInputWidth = 64f;
     private const float LogicalComboWidth = 156f;
-
-    private static readonly string[] TimerLabels = ["Off", "3s", "5s", "10s"];
 
     public static readonly string[] GuideModeLabels =
     [
@@ -47,6 +45,33 @@ internal static class RegionAndGuidesSectionRenderer
 
     public static readonly (string Label, double? Ratio)[] AspectDropdownEntries = BuildAspectDropdownEntries();
 
+    public static string[] GetLocalizedGuideModeLabels() =>
+    [
+        Loc.T("guide.none"),
+        Loc.T("guide.rule_of_thirds"),
+        Loc.T("guide.center_cross"),
+        Loc.T("guide.grid"),
+        Loc.T("guide.golden_ratio"),
+        Loc.T("guide.diagonals"),
+        Loc.T("guide.golden_spiral"),
+        Loc.T("guide.circle_safe"),
+    ];
+
+    public static string[] GetLocalizedWaitPolicyLabels() =>
+    [
+        Loc.T("wait.fast"),
+        Loc.T("wait.auto"),
+        Loc.T("wait.long"),
+    ];
+
+    public static string[] GetLocalizedTimerLabels() =>
+    [
+        Loc.T("common.off"),
+        "3s",
+        "5s",
+        "10s",
+    ];
+
     public static void DrawFrameAndGuides(
         Configuration configuration,
         CaptureDraftState draftState,
@@ -59,7 +84,7 @@ internal static class RegionAndGuidesSectionRenderer
         ref bool showExactRegionInputs,
         ref bool textInputActive)
     {
-        var card = BazookaLensTheme.BeginSurfaceCard(uiScale, new Vector2(6f, 5f));
+        var frameCard = BazookaLensTheme.BeginSurfaceCard(uiScale, new Vector2(8f, 7f));
 
         DrawFrameSection(
             configuration,
@@ -69,43 +94,44 @@ internal static class RegionAndGuidesSectionRenderer
             summary,
             viewportWidth,
             viewportHeight,
-            card.InnerWidth,
+            frameCard.InnerWidth,
+            frameCard.InnerRight,
             uiScale,
             ref showExactRegionInputs,
             ref textInputActive);
 
-        BazookaLensTheme.EndSurfaceCard(in card);
+        BazookaLensTheme.EndSurfaceCard(in frameCard);
 
         ImGui.Spacing();
 
-        DrawGuideWaitTimerRow(configuration, draftState, uiScale, ref textInputActive);
+        var guideCard = BazookaLensTheme.BeginSurfaceCard(uiScale, new Vector2(8f, 6f));
+        DrawGuideWaitTimerCardContents(configuration, draftState, guideCard.InnerWidth, uiScale, ref textInputActive);
+        BazookaLensTheme.EndSurfaceCard(in guideCard);
     }
 
     public static void DrawWaitPolicySection(Configuration configuration, float uiScale)
     {
-        ScaleSectionRenderer.DrawSectionHeader("WAIT");
+        ScaleSectionRenderer.DrawSectionHeader(Loc.T("main.wait"));
         var waitIndex = Array.IndexOf(WaitPolicies, configuration.WaitPolicy);
         if (waitIndex < 0)
             waitIndex = 1;
 
+        var waitLabels = GetLocalizedWaitPolicyLabels();
         ImGui.SetNextItemWidth(BazookaLensTheme.Scaled(LogicalComboWidth, uiScale));
-        if (ImGui.Combo("Wait Policy##MainWaitPolicy", ref waitIndex, WaitPolicyLabels, WaitPolicyLabels.Length))
+        if (ImGui.Combo("##MainWaitPolicy", ref waitIndex, waitLabels, waitLabels.Length))
         {
             configuration.WaitPolicy = WaitPolicies[waitIndex];
             configuration.Save();
         }
 
         if (ImGui.IsItemHovered())
-        {
-            ImGui.SetTooltip(
-                "Fast: minimal frames for stateless/quick captures. Auto (default): balanced per-shader wait. Long: extra settle frames for heavy temporal or DOF presets.");
-        }
+            ImGui.SetTooltip(Loc.T("frame.wait_tooltip"));
     }
 
     public static string GetCurrentAspectLabel(Configuration configuration)
     {
         if (!configuration.RegionEnabled || configuration.Region is not { } region)
-            return "Full";
+            return Loc.T("main.mode.full");
 
         if (!configuration.AspectLock)
             return $"Free ({RegionAspectPreset.FormatAspectRatio(region.Width, region.Height)})";
@@ -175,8 +201,9 @@ internal static class RegionAndGuidesSectionRenderer
     public static bool DrawGuideModeCombo(string comboId, Configuration configuration, float width)
     {
         var guideIndex = Math.Clamp((int)configuration.GuideMode, 0, GuideModeLabels.Length - 1);
+        var labels = GetLocalizedGuideModeLabels();
         ImGui.SetNextItemWidth(width);
-        if (ImGui.Combo(comboId, ref guideIndex, GuideModeLabels, GuideModeLabels.Length))
+        if (ImGui.Combo(comboId, ref guideIndex, labels, labels.Length))
         {
             configuration.GuideMode = (GuideMode)guideIndex;
             configuration.Save();
@@ -195,6 +222,7 @@ internal static class RegionAndGuidesSectionRenderer
         int viewportWidth,
         int viewportHeight,
         float cardInnerWidth,
+        float cardInnerRight,
         float uiScale,
         ref bool showExactRegionInputs,
         ref bool textInputActive)
@@ -202,14 +230,14 @@ internal static class RegionAndGuidesSectionRenderer
         var style = ImGui.GetStyle();
         var btnHeight = ImGui.GetFrameHeight();
         var iconBtnSize = new Vector2(btnHeight, btnHeight);
-        var rowStartX = ImGui.GetCursorPosX();
+        var rowStartScreenX = ImGui.GetCursorScreenPos().X;
 
         // Row 1: Full / Region | Edit / Preview | Aspect dropdown
-        if (DrawAccentToggleButton("Full##FrameModeFull", !configuration.RegionEnabled))
+        if (DrawAccentToggleButton($"{Loc.T("main.mode.full")}##FrameModeFull", !configuration.RegionEnabled))
             DisableRegion(configuration, draftState, regionOverlayWindow);
 
         ImGui.SameLine();
-        if (DrawAccentToggleButton("Region##FrameModeRegion", configuration.RegionEnabled))
+        if (DrawAccentToggleButton($"{Loc.T("main.mode.region")}##FrameModeRegion", configuration.RegionEnabled))
             EnableRegionFromToggle(configuration, draftState, viewportWidth, viewportHeight);
 
         ImGui.SameLine();
@@ -217,7 +245,7 @@ internal static class RegionAndGuidesSectionRenderer
 
         ImGui.SameLine();
         var isOverlayOpen = regionOverlayWindow.IsOpen;
-        if (DrawAccentIconButton("EditOverlay", FontAwesomeIcon.Crop, iconBtnSize, isOverlayOpen))
+        if (BazookaLensTheme.DrawIconButton("EditOverlay", FontAwesomeIcon.Crop, iconBtnSize, isOverlayOpen))
         {
             if (isOverlayOpen)
             {
@@ -231,21 +259,21 @@ internal static class RegionAndGuidesSectionRenderer
         }
 
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip(isOverlayOpen ? "Close interactive crop overlay." : "Open interactive crop overlay on the game viewport.");
+            ImGui.SetTooltip(isOverlayOpen ? Loc.T("frame.edit_close_tooltip") : Loc.T("frame.edit_open_tooltip"));
 
         ImGui.SameLine();
         var isPreviewOpen = framingPreviewOverlayWindow?.IsOpen == true;
-        if (DrawAccentIconButton("FramingPreview", FontAwesomeIcon.Eye, iconBtnSize, isPreviewOpen))
+        if (BazookaLensTheme.DrawIconButton("FramingPreview", FontAwesomeIcon.Eye, iconBtnSize, isPreviewOpen))
         {
             if (framingPreviewOverlayWindow is not null)
                 framingPreviewOverlayWindow.IsOpen = !framingPreviewOverlayWindow.IsOpen;
         }
 
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Toggle click-through framing preview overlay while posing in GPose.");
+            ImGui.SetTooltip(Loc.T("frame.preview_tooltip"));
 
         ImGui.SameLine();
-        var usedWidth = ImGui.GetCursorPosX() - rowStartX;
+        var usedWidth = ImGui.GetCursorScreenPos().X - rowStartScreenX;
         var aspectWidth = MathF.Max(BazookaLensTheme.Scaled(64f, uiScale), cardInnerWidth - usedWidth);
         DrawAspectCombo(
             "##RegionAspectDropdown",
@@ -256,15 +284,15 @@ internal static class RegionAndGuidesSectionRenderer
             aspectWidth,
             compactPreviewLabel: true);
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Choose crop aspect ratio preset.");
+            ImGui.SetTooltip(Loc.T("frame.aspect_tooltip"));
 
         if (summary.IsRegionOutOfBounds && configuration.Region is { } outOfBoundsRegion)
         {
             ImGui.PushStyleColor(ImGuiCol.Text, BazookaLensTheme.WarningText);
-            ImGui.TextWrapped("Region exceeds current viewport and will be clamped.");
+            ImGui.TextWrapped(Loc.T("frame.out_of_bounds"));
             ImGui.PopStyleColor();
 
-            if (ImGui.Button("Clamp##RegionClamp"))
+            if (ImGui.Button($"{Loc.T("frame.clamp")}##RegionClamp"))
             {
                 var clamped = RegionSelectionDefaults.ClampRegion(outOfBoundsRegion, viewportWidth, viewportHeight);
                 configuration.Region = clamped;
@@ -273,10 +301,10 @@ internal static class RegionAndGuidesSectionRenderer
             }
         }
 
-        // Row 2: Flip, Lock, Center, 75%, and right-aligned X/Y toggle.
+        // Row 2: Flip, Lock, Center, 75%, and screen-aligned X/Y toggle inside card padding.
         ImGui.BeginDisabled(!configuration.RegionEnabled);
 
-        if (ImGuiComponents.IconButton("FlipRegionAspect", FontAwesomeIcon.ExchangeAlt, iconBtnSize))
+        if (BazookaLensTheme.DrawIconButton("FlipRegionAspect", FontAwesomeIcon.ExchangeAlt, iconBtnSize))
         {
             var current = configuration.Region ?? RegionSelectionDefaults.CreateCenteredRegion(viewportWidth, viewportHeight);
             var flippedRatio = current.Width > 0 ? current.Height / (double)current.Width : 1.0;
@@ -288,10 +316,10 @@ internal static class RegionAndGuidesSectionRenderer
         }
 
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Flip width and height aspect ratio.");
+            ImGui.SetTooltip(Loc.T("frame.flip_tooltip"));
 
         ImGui.SameLine();
-        if (DrawAccentIconButton(
+        if (BazookaLensTheme.DrawIconButton(
             "LockRegionAspect",
             configuration.AspectLock ? FontAwesomeIcon.Lock : FontAwesomeIcon.Unlock,
             iconBtnSize,
@@ -302,10 +330,10 @@ internal static class RegionAndGuidesSectionRenderer
         }
 
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip(configuration.AspectLock ? "Aspect lock ON (click to unlock)." : "Aspect lock OFF (click to lock).");
+            ImGui.SetTooltip(configuration.AspectLock ? Loc.T("frame.lock_on_tooltip") : Loc.T("frame.lock_off_tooltip"));
 
         ImGui.SameLine();
-        if (ImGuiComponents.IconButton("CenterRegion", FontAwesomeIcon.Crosshairs, iconBtnSize))
+        if (BazookaLensTheme.DrawIconButton("CenterRegion", FontAwesomeIcon.Crosshairs, iconBtnSize))
         {
             var current = configuration.Region ?? RegionSelectionDefaults.CreateCenteredRegion(viewportWidth, viewportHeight);
             var centered = new RegionSelectionState(current.X, current.Y, current.Width, current.Height)
@@ -318,7 +346,7 @@ internal static class RegionAndGuidesSectionRenderer
         }
 
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Center crop frame in viewport.");
+            ImGui.SetTooltip(Loc.T("frame.center_tooltip"));
 
         ImGui.SameLine();
         if (ImGui.Button("75%##Region"))
@@ -331,20 +359,22 @@ internal static class RegionAndGuidesSectionRenderer
         }
 
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Reset to 75% centered frame.");
+            ImGui.SetTooltip(Loc.T("frame.reset_75_tooltip"));
 
+        var rowScreenY = ImGui.GetItemRectMin().Y;
+        var prevRightScreenX = ImGui.GetItemRectMax().X;
         const string exactVisibleText = "X/Y";
         var exactButtonWidth = ImGui.CalcTextSize(exactVisibleText).X + (style.FramePadding.X * 2f);
-        var exactRightX = rowStartX + cardInnerWidth - exactButtonWidth;
-        if (exactRightX > ImGui.GetCursorPosX() + style.ItemSpacing.X)
-            ImGui.SameLine(exactRightX);
+        var exactScreenX = cardInnerRight - exactButtonWidth;
+        if (exactScreenX > prevRightScreenX + style.ItemSpacing.X)
+            ImGui.SetCursorScreenPos(new Vector2(exactScreenX, rowScreenY));
         else
             ImGui.SameLine();
 
         if (DrawAccentToggleButton("X/Y##ExactPositionToggle", showExactRegionInputs))
             showExactRegionInputs = !showExactRegionInputs;
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Toggle exact X / Y / W / H pixel inputs.");
+            ImGui.SetTooltip(Loc.T("frame.exact_tooltip"));
 
         if (showExactRegionInputs)
             DrawRegionNumericInputs(configuration, draftState, viewportWidth, viewportHeight, cardInnerWidth, uiScale, ref textInputActive);
@@ -428,66 +458,75 @@ internal static class RegionAndGuidesSectionRenderer
             draftState.CommitRegionDraft(configuration, viewportWidth, viewportHeight);
     }
 
-    private static void DrawGuideWaitTimerRow(
+    private static void DrawGuideWaitTimerCardContents(
         Configuration configuration,
         CaptureDraftState draftState,
+        float cardInnerWidth,
         float uiScale,
         ref bool textInputActive)
     {
         var spacingX = ImGui.GetStyle().ItemSpacing.X;
-        var availWidth = MathF.Max(180f, ImGui.GetContentRegionAvail().X);
-        var usableWidth = MathF.Max(120f, availWidth - (spacingX * 2f));
-        var guideWidth = MathF.Floor(usableWidth * 0.50f);
+        var usableWidth = MathF.Max(120f, cardInnerWidth - (spacingX * 2f));
+        var guideWidth = MathF.Floor(usableWidth * 0.48f);
         var waitWidth = MathF.Floor(usableWidth * 0.26f);
         var timerWidth = MathF.Max(BazookaLensTheme.Scaled(52f, uiScale), usableWidth - guideWidth - waitWidth);
 
+        // Compact labeled 3-column layout so all three dropdowns are immediately clear.
+        ImGui.BeginGroup();
+        ImGui.TextColored(BazookaLensTheme.MutedText, Loc.T("main.guide"));
         DrawGuideModeCombo("##MainGuideMode", configuration, guideWidth);
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Composition guide shown in Region Overlay and Framing Preview. Never captured.");
+            ImGui.SetTooltip(Loc.T("frame.guide_tooltip"));
+        ImGui.EndGroup();
 
         ImGui.SameLine();
+        ImGui.BeginGroup();
+        ImGui.TextColored(BazookaLensTheme.MutedText, Loc.T("main.wait"));
         var waitIndex = Array.IndexOf(WaitPolicies, configuration.WaitPolicy);
         if (waitIndex < 0)
             waitIndex = 1;
+        var waitLabels = GetLocalizedWaitPolicyLabels();
         ImGui.SetNextItemWidth(waitWidth);
-        if (ImGui.Combo("##MainWaitPolicy", ref waitIndex, WaitPolicyLabels, WaitPolicyLabels.Length))
+        if (ImGui.Combo("##MainWaitPolicy", ref waitIndex, waitLabels, waitLabels.Length))
         {
             configuration.WaitPolicy = WaitPolicies[waitIndex];
             configuration.Save();
         }
 
         if (ImGui.IsItemHovered())
-        {
-            ImGui.SetTooltip(
-                "Wait policy\nFast: minimal frames for quick captures.\nAuto (default): balanced per-shader wait.\nLong: extra settle frames for heavy temporal or DOF presets.");
-        }
+            ImGui.SetTooltip(Loc.T("frame.wait_tooltip"));
+        ImGui.EndGroup();
 
         ImGui.SameLine();
+        ImGui.BeginGroup();
+        ImGui.TextColored(BazookaLensTheme.MutedText, Loc.T("main.timer"));
         var snappedTimer = CountdownController.SnapSeconds(configuration.CountdownSeconds);
         var timerIndex = Array.IndexOf(CountdownController.Presets, snappedTimer);
         if (timerIndex < 0)
             timerIndex = 0;
+        var timerLabels = GetLocalizedTimerLabels();
         ImGui.SetNextItemWidth(timerWidth);
-        if (ImGui.Combo("##MainCountdownTimer", ref timerIndex, TimerLabels, TimerLabels.Length))
+        if (ImGui.Combo("##MainCountdownTimer", ref timerIndex, timerLabels, timerLabels.Length))
         {
             configuration.CountdownSeconds = CountdownController.Presets[timerIndex];
             configuration.Save();
         }
 
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Self-timer delay (Off / 3s / 5s / 10s) before capture starts.");
+            ImGui.SetTooltip(Loc.T("frame.timer_tooltip"));
+        ImGui.EndGroup();
 
         if (configuration.GuideMode == GuideMode.GoldenSpiral)
         {
             var orientationDisplay = Math.Clamp(configuration.GoldenSpiralOrientation, 0, 3) + 1;
-            if (ImGui.Button($"Flip Spiral ({orientationDisplay}/4)##GoldenSpiralFlip"))
+            if (ImGui.Button($"{Loc.Tf("frame.spiral_flip", orientationDisplay)}##GoldenSpiralFlip"))
             {
                 configuration.GoldenSpiralOrientation = (configuration.GoldenSpiralOrientation + 1) % 4;
                 configuration.Save();
             }
 
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("Cycle Golden Spiral corner orientation (4 orientations).");
+                ImGui.SetTooltip(Loc.T("frame.spiral_flip_tooltip"));
         }
         else if (configuration.GuideMode == GuideMode.Grid)
         {
@@ -498,14 +537,14 @@ internal static class RegionAndGuidesSectionRenderer
             var cols = draftState.GridColumnsDraft;
 
             ImGui.SetNextItemWidth(inputWidth);
-            var rowsSubmitted = ImGui.InputInt("Rows##GridRows", ref rows, 0, 0, "%d", ImGuiInputTextFlags.EnterReturnsTrue);
+            var rowsSubmitted = ImGui.InputInt($"{Loc.T("frame.grid_rows")}##GridRows", ref rows, 0, 0, "%d", ImGuiInputTextFlags.EnterReturnsTrue);
             var edited = ImGui.IsItemEdited();
             var commit = rowsSubmitted || ImGui.IsItemDeactivatedAfterEdit();
             textInputActive |= ImGui.IsItemActive();
 
             ImGui.SameLine();
             ImGui.SetNextItemWidth(inputWidth);
-            var colsSubmitted = ImGui.InputInt("Cols##GridColumns", ref cols, 0, 0, "%d", ImGuiInputTextFlags.EnterReturnsTrue);
+            var colsSubmitted = ImGui.InputInt($"{Loc.T("frame.grid_cols")}##GridColumns", ref cols, 0, 0, "%d", ImGuiInputTextFlags.EnterReturnsTrue);
             edited |= ImGui.IsItemEdited();
             commit |= colsSubmitted || ImGui.IsItemDeactivatedAfterEdit();
             textInputActive |= ImGui.IsItemActive();
@@ -531,23 +570,6 @@ internal static class RegionAndGuidesSectionRenderer
         }
 
         var clicked = ImGui.Button(label);
-
-        if (isActive)
-            ImGui.PopStyleColor(3);
-
-        return clicked;
-    }
-
-    private static bool DrawAccentIconButton(string id, FontAwesomeIcon icon, Vector2 size, bool isActive)
-    {
-        if (isActive)
-        {
-            ImGui.PushStyleColor(ImGuiCol.Button, BazookaLensTheme.AccentPrimary);
-            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, BazookaLensTheme.AccentHovered);
-            ImGui.PushStyleColor(ImGuiCol.ButtonActive, BazookaLensTheme.AccentActive);
-        }
-
-        var clicked = ImGuiComponents.IconButton(id, icon, size);
 
         if (isActive)
             ImGui.PopStyleColor(3);

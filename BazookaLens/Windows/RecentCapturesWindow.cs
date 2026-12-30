@@ -4,12 +4,12 @@ using System.IO;
 using System.Numerics;
 
 using BazookaLens.Capture;
+using BazookaLens.Localization;
 using BazookaLens.UI;
 using BazookaLens.UI.Actions;
 using BazookaLens.UI.Theme;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
-using Dalamud.Interface.Components;
 using Dalamud.Interface.Windowing;
 
 namespace BazookaLens.Windows;
@@ -68,6 +68,7 @@ internal sealed class RecentCapturesWindow : Window, IDisposable
 
     public override void PreDraw()
     {
+        this.WindowName = $"{Loc.T("window.recent")}###BazookaLensRecentCaptures";
         BazookaLensTheme.PushWindowChrome(BazookaLensTheme.UiScale);
         this.pushedWindowChrome = true;
     }
@@ -88,7 +89,7 @@ internal sealed class RecentCapturesWindow : Window, IDisposable
 
         ImGui.TextColored(
             BazookaLensTheme.MutedText,
-            string.Create(CultureInfo.InvariantCulture, $"Session History ({entries.Count} / {CaptureHistoryService.MaxEntries})"));
+            Loc.Tf("gallery.header", entries.Count, CaptureHistoryService.MaxEntries));
 
         if (this.outputActions.GetActiveFeedback() is { } feedback)
         {
@@ -104,8 +105,8 @@ internal sealed class RecentCapturesWindow : Window, IDisposable
         {
             ImGui.Spacing();
             ImGui.Spacing();
-            ImGui.TextColored(BazookaLensTheme.PrimaryText, "No screenshots captured in this session yet.");
-            ImGui.TextColored(BazookaLensTheme.MutedText, "Take a shot to see up to 8 recent captures with 320px thumbnails and 100% focus loupe.");
+            ImGui.TextColored(BazookaLensTheme.PrimaryText, Loc.T("gallery.empty_title"));
+            ImGui.TextColored(BazookaLensTheme.MutedText, Loc.T("gallery.empty_desc"));
             return;
         }
 
@@ -204,7 +205,7 @@ internal sealed class RecentCapturesWindow : Window, IDisposable
                     ImGui.PushStyleColor(ImGuiCol.Button, BazookaLensTheme.DangerPrimary);
                     ImGui.PushStyleColor(ImGuiCol.ButtonHovered, BazookaLensTheme.DangerHovered);
                     ImGui.PushStyleColor(ImGuiCol.ButtonActive, BazookaLensTheme.DangerActive);
-                    if (ImGui.Button(existsOnDisk ? "Delete##ActDelConfirm" : "Remove##ActDelConfirm", new Vector2(confirmWidth, buttonRowHeight)))
+                    if (ImGui.Button($"{(existsOnDisk ? Loc.T("common.delete") : Loc.T("common.remove"))}##ActDelConfirm", new Vector2(confirmWidth, buttonRowHeight)))
                     {
                         this.pendingDeleteEntryId = null;
                         this.historyService.RemoveEntry(entry.Id, deleteFilesFromDisk: existsOnDisk);
@@ -212,42 +213,42 @@ internal sealed class RecentCapturesWindow : Window, IDisposable
                     ImGui.PopStyleColor(3);
 
                     ImGui.SameLine();
-                    if (ImGui.Button("Cancel##ActDelCancel", new Vector2(confirmWidth, buttonRowHeight)))
+                    if (ImGui.Button($"{Loc.T("common.cancel")}##ActDelCancel", new Vector2(confirmWidth, buttonRowHeight)))
                         this.pendingDeleteEntryId = null;
                 }
                 else
                 {
                     var rowStartScreen = ImGui.GetCursorScreenPos();
                     ImGui.BeginDisabled(!existsOnDisk);
-                    if (ImGuiComponents.IconButton("ActLoupe", FontAwesomeIcon.SearchPlus, btnSize))
+                    if (BazookaLensTheme.DrawIconButton("ActLoupe", FontAwesomeIcon.SearchPlus, btnSize))
                         this.openLoupeForEntry(entry.Id);
                     if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-                        ImGui.SetTooltip("Inspect at 100% in Focus Loupe");
+                        ImGui.SetTooltip(Loc.T("gallery.tooltip.loupe"));
 
                     ImGui.SameLine();
-                    if (ImGuiComponents.IconButton("ActCopy", FontAwesomeIcon.Copy, btnSize))
+                    if (BazookaLensTheme.DrawIconButton("ActCopy", FontAwesomeIcon.Copy, btnSize))
                         this.outputActions.CopyFile(entry.FilePath);
                     if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-                        ImGui.SetTooltip("Copy saved file to clipboard (CF_HDROP)");
+                        ImGui.SetTooltip(Loc.T("footer.tooltip.copy"));
 
                     ImGui.SameLine();
                     var shareBusy = this.outputActions.IsExportingShareJpg;
                     var shareDisabled = !existsOnDisk || shareBusy || !this.outputActions.CanExportShareJpg;
                     if (shareDisabled && existsOnDisk)
                         ImGui.BeginDisabled();
-                    if (ImGuiComponents.IconButton("ActShare", shareBusy ? FontAwesomeIcon.Spinner : FontAwesomeIcon.ShareAlt, btnSize))
+                    if (BazookaLensTheme.DrawIconButton("ActShare", shareBusy ? FontAwesomeIcon.Spinner : FontAwesomeIcon.ShareAlt, btnSize))
                         this.outputActions.StartShareJpgExport(entry.FilePath);
                     if (shareDisabled && existsOnDisk)
                         ImGui.EndDisabled();
                     if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-                        ImGui.SetTooltip($"Export resized {this.configuration.ShareJpgMaxEdge}px JPEG and copy image to clipboard");
+                        ImGui.SetTooltip(Loc.Tf("footer.tooltip.share", this.configuration.ShareJpgMaxEdge));
                     ImGui.EndDisabled();
 
                     ImGui.SameLine();
-                    if (ImGuiComponents.IconButton("ActFolder", FontAwesomeIcon.FolderOpen, btnSize))
+                    if (BazookaLensTheme.DrawIconButton("ActFolder", FontAwesomeIcon.FolderOpen, btnSize))
                         this.outputActions.OpenFolderSelectingFile(entry.FilePath);
                     if (ImGui.IsItemHovered())
-                        ImGui.SetTooltip("Open folder and select screenshot in Explorer");
+                        ImGui.SetTooltip(Loc.T("footer.tooltip.folder"));
 
                     var trashX = rowStartScreen.X + innerWidth - btnSize.X;
                     if (trashX > ImGui.GetItemRectMax().X + ImGui.GetStyle().ItemSpacing.X)
@@ -255,13 +256,13 @@ internal sealed class RecentCapturesWindow : Window, IDisposable
                     else
                         ImGui.SameLine();
 
-                    if (ImGuiComponents.IconButton("ActDel", FontAwesomeIcon.Trash, btnSize))
+                    if (BazookaLensTheme.DrawIconButton("ActDel", FontAwesomeIcon.Trash, btnSize))
                         this.pendingDeleteEntryId = entry.Id;
                     if (ImGui.IsItemHovered())
                     {
                         ImGui.SetTooltip(existsOnDisk
-                            ? "Delete screenshot (and companion RAW/Share files) from disk"
-                            : "Remove missing entry from session history");
+                            ? Loc.T("gallery.tooltip.delete")
+                            : Loc.T("gallery.tooltip.remove"));
                     }
                 }
             }
@@ -337,7 +338,7 @@ internal sealed class RecentCapturesWindow : Window, IDisposable
         // Centered dimmed "Missing" indicator if file was externally deleted.
         if (!existsOnDisk)
         {
-            const string missingBadge = "Missing on disk";
+            var missingBadge = Loc.T("gallery.missing");
             var badgePad = BazookaLensTheme.Scaled(new Vector2(6f, 3f), uiScale);
             var badgeTextSize = ImGui.CalcTextSize(missingBadge);
             var badgeSize = badgeTextSize + (badgePad * 2f);
@@ -366,7 +367,7 @@ internal sealed class RecentCapturesWindow : Window, IDisposable
                 $"{entry.Width}\u00D7{entry.Height} \u00B7 {FormatName(entry.Format)} \u00B7 {FormatFileSize(entry.FileSizeBytes)}"));
 
         if (!string.IsNullOrWhiteSpace(entry.PresetName))
-            ImGui.TextColored(BazookaLensTheme.InfoText, $"Preset: {entry.PresetName}");
+            ImGui.TextColored(BazookaLensTheme.InfoText, Loc.Tf("gallery.tooltip.preset", entry.PresetName));
 
         if (hasRaw)
             ImGui.TextColored(BazookaLensTheme.InfoText, $"[RAW] {Path.GetFileName(entry.RawFilePath)}");
@@ -376,9 +377,9 @@ internal sealed class RecentCapturesWindow : Window, IDisposable
             entry.CapturedAtUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
 
         if (!existsOnDisk)
-            ImGui.TextColored(BazookaLensTheme.WarningText, "File was moved or deleted externally.");
+            ImGui.TextColored(BazookaLensTheme.WarningText, Loc.T("gallery.tooltip.missing"));
         else
-            ImGui.TextColored(BazookaLensTheme.SectionTitleText, "Click to inspect at 100% in Focus Loupe");
+            ImGui.TextColored(BazookaLensTheme.SectionTitleText, Loc.T("gallery.tooltip.click_loupe"));
 
         ImGui.EndTooltip();
     }

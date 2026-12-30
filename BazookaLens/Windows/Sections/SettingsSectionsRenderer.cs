@@ -5,34 +5,34 @@ using System.Numerics;
 using System.Threading.Tasks;
 using BazookaLens.Capture;
 using BazookaLens.Diagnostics;
+using BazookaLens.Localization;
 using BazookaLens.UI;
 using BazookaLens.UI.Actions;
 using BazookaLens.UI.State;
 using BazookaLens.UI.Theme;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
-using Dalamud.Interface.Components;
 
 namespace BazookaLens.Windows.Sections;
 
 internal static class SettingsSectionsRenderer
 {
     public const int SavePathInputLength = 512;
-    private const float LogicalComboWidth = 180f;
+    private const float LogicalComboWidth = 190f;
     private const float LogicalNumberInputWidth = 84f;
+
+    private static readonly UiLanguage[] LanguageValues =
+    [
+        UiLanguage.Auto,
+        UiLanguage.English,
+        UiLanguage.Korean,
+    ];
 
     private static readonly CaptureImageFormat[] ImageFormats =
     [
         CaptureImageFormat.Png,
         CaptureImageFormat.Jpeg,
         CaptureImageFormat.Bmp,
-    ];
-
-    private static readonly string[] ImageFormatLabels =
-    [
-        "PNG (24-bit RGB)",
-        "JPEG (4:4:4)",
-        "BMP (Lossless)",
     ];
 
     private static readonly int[] ShareJpgEdgeValues =
@@ -55,26 +55,11 @@ internal static class SettingsSectionsRenderer
         ToastPosition.BottomCenter,
     ];
 
-    private static readonly string[] ToastPositionLabels =
-    [
-        "Top Center",
-        "Top Right",
-        "Bottom Right",
-        "Bottom Center",
-    ];
-
     private static readonly MiniBarDockEdge[] DockEdges =
     [
         MiniBarDockEdge.Top,
         MiniBarDockEdge.Bottom,
         MiniBarDockEdge.Floating,
-    ];
-
-    private static readonly string[] DockEdgeLabels =
-    [
-        "Top",
-        "Bottom",
-        "Floating",
     ];
 
     private static readonly ReShadeDiagnosticsSnapshot DefaultDiagnosticsSnapshot = new(
@@ -105,6 +90,7 @@ internal static class SettingsSectionsRenderer
         Func<Task>? restoreDisplayAsync,
         Func<Task>? restoreUiAsync,
         Func<int, int, string>? buildDiagnosticReport,
+        Action<UiLanguage>? onLanguageChanged,
         int viewportWidth,
         int viewportHeight,
         double maxSafeScale,
@@ -114,7 +100,7 @@ internal static class SettingsSectionsRenderer
         if (!ImGui.BeginTabBar("##SettingsTabs"))
             return;
 
-        if (ImGui.BeginTabItem("Output##SettingsTabOutput"))
+        if (ImGui.BeginTabItem($"{Loc.T("settings.tab.output")}###SettingsTabOutput"))
         {
             ImGui.Spacing();
             DrawOutputTab(
@@ -125,6 +111,7 @@ internal static class SettingsSectionsRenderer
                 shortcutOverlayWindow,
                 openFolderDialog,
                 diagnosticsSnapshotProvider,
+                onLanguageChanged,
                 viewportWidth,
                 viewportHeight,
                 uiScale,
@@ -132,7 +119,7 @@ internal static class SettingsSectionsRenderer
             ImGui.EndTabItem();
         }
 
-        if (ImGui.BeginTabItem("Capture & Guides##SettingsTabCapture"))
+        if (ImGui.BeginTabItem($"{Loc.T("settings.tab.capture")}###SettingsTabCapture"))
         {
             ImGui.Spacing();
             DrawCaptureBehaviorCard(configuration, uiScale);
@@ -141,14 +128,14 @@ internal static class SettingsSectionsRenderer
             ImGui.EndTabItem();
         }
 
-        if (ImGui.BeginTabItem("Feedback & Bar##SettingsTabFeedback"))
+        if (ImGui.BeginTabItem($"{Loc.T("settings.tab.feedback")}###SettingsTabFeedback"))
         {
             ImGui.Spacing();
             DrawFeedbackAndMiniBarTab(configuration, testShutterSound, uiScale);
             ImGui.EndTabItem();
         }
 
-        if (ImGui.BeginTabItem("Diagnostics##SettingsTabDiagnostics"))
+        if (ImGui.BeginTabItem($"{Loc.T("settings.tab.diagnostics")}###SettingsTabDiagnostics"))
         {
             ImGui.Spacing();
             DrawDiagnosticsAndRecoveryTab(
@@ -179,23 +166,32 @@ internal static class SettingsSectionsRenderer
         ShortcutCaptureOverlayWindow shortcutOverlayWindow,
         Action openFolderDialog,
         Func<ReShadeDiagnosticsSnapshot>? diagnosticsSnapshotProvider,
+        Action<UiLanguage>? onLanguageChanged,
         int viewportWidth,
         int viewportHeight,
         float uiScale,
         ref bool textInputActive)
     {
-        var card1 = BazookaLensTheme.BeginSurfaceCard(uiScale, new Vector2(8f, 7f));
-        ScaleSectionRenderer.DrawSectionHeader("SHORTCUT & SAVE FOLDER");
+        var cardPad = new Vector2(10f, 8f);
+
+        var card1 = BazookaLensTheme.BeginSurfaceCard(uiScale, cardPad);
+        ScaleSectionRenderer.DrawSectionHeader(Loc.T("settings.section.general"));
         ImGui.Spacing();
-        DrawShortcutRow(configuration, shortcutOverlayWindow, uiScale);
+        DrawLanguageRow(configuration, onLanguageChanged, card1.InnerRight, uiScale);
+        ImGui.Spacing();
+        DrawShortcutRow(configuration, shortcutOverlayWindow, card1.InnerRight);
+        ImGui.Spacing();
+        ImGui.Separator();
+        ImGui.Spacing();
+        ScaleSectionRenderer.DrawSectionHeader(Loc.T("settings.section.folder"));
         ImGui.Spacing();
         DrawSavePathControls(configuration, pathService, draftState, outputActions, openFolderDialog, card1.InnerWidth, ref textInputActive);
         BazookaLensTheme.EndSurfaceCard(in card1);
 
         ImGui.Spacing();
 
-        var card2 = BazookaLensTheme.BeginSurfaceCard(uiScale, new Vector2(8f, 7f));
-        ScaleSectionRenderer.DrawSectionHeader("FILENAME TEMPLATE");
+        var card2 = BazookaLensTheme.BeginSurfaceCard(uiScale, cardPad);
+        ScaleSectionRenderer.DrawSectionHeader(Loc.T("settings.section.template"));
         ImGui.Spacing();
         DrawFilenameTemplateControls(
             configuration,
@@ -210,49 +206,94 @@ internal static class SettingsSectionsRenderer
 
         ImGui.Spacing();
 
-        var card3 = BazookaLensTheme.BeginSurfaceCard(uiScale, new Vector2(8f, 7f));
-        ScaleSectionRenderer.DrawSectionHeader("IMAGE FORMAT & SHARE JPG");
+        var card3 = BazookaLensTheme.BeginSurfaceCard(uiScale, cardPad);
+        ScaleSectionRenderer.DrawSectionHeader(Loc.T("settings.section.format"));
         ImGui.Spacing();
         DrawFormatControls(configuration, uiScale);
         BazookaLensTheme.EndSurfaceCard(in card3);
     }
 
-    private static void DrawShortcutRow(Configuration configuration, ShortcutCaptureOverlayWindow shortcutOverlayWindow, float uiScale)
+    private static void DrawLanguageRow(
+        Configuration configuration,
+        Action<UiLanguage>? onLanguageChanged,
+        float cardInnerRight,
+        float uiScale)
+    {
+        var languageLabels = new[]
+        {
+            Loc.T("settings.language.auto"),
+            Loc.T("settings.language.en"),
+            Loc.T("settings.language.ko"),
+        };
+
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextColored(BazookaLensTheme.MutedText, Loc.T("settings.language"));
+
+        var comboWidth = BazookaLensTheme.Scaled(LogicalComboWidth, uiScale);
+        var comboScreenX = cardInnerRight - comboWidth;
+        var rowScreenY = ImGui.GetItemRectMin().Y;
+        if (comboScreenX > ImGui.GetItemRectMax().X + ImGui.GetStyle().ItemSpacing.X)
+            ImGui.SetCursorScreenPos(new Vector2(comboScreenX, rowScreenY));
+        else
+            ImGui.SameLine();
+
+        var currentIndex = Array.IndexOf(LanguageValues, configuration.Language);
+        if (currentIndex < 0)
+            currentIndex = 0;
+
+        ImGui.SetNextItemWidth(comboWidth);
+        if (ImGui.Combo("##SettingsLanguage", ref currentIndex, languageLabels, languageLabels.Length))
+        {
+            var selected = LanguageValues[currentIndex];
+            configuration.Language = selected;
+            configuration.Save();
+            if (onLanguageChanged is not null)
+                onLanguageChanged(selected);
+            else
+                Loc.Apply(selected, PluginServices.PluginInterface?.UiLanguage);
+        }
+
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip(Loc.T("settings.language_tooltip"));
+    }
+
+    private static void DrawShortcutRow(
+        Configuration configuration,
+        ShortcutCaptureOverlayWindow shortcutOverlayWindow,
+        float cardInnerRight)
     {
         ImGui.AlignTextToFramePadding();
-        ImGui.TextColored(BazookaLensTheme.MutedText, "Shortcut");
+        ImGui.TextColored(BazookaLensTheme.MutedText, Loc.T("settings.shortcut"));
         ImGui.SameLine();
         ImGui.TextUnformatted(KeyboardShortcut.Format(configuration.Shortcut));
 
         var style = ImGui.GetStyle();
-        var setText = "Set Shortcut";
-        var clearText = "Clear";
-        var rightButtonsWidth = ImGui.CalcTextSize(setText).X + ImGui.CalcTextSize(clearText).X + (style.FramePadding.X * 4f) + style.ItemSpacing.X;
+        var setText = Loc.T("settings.shortcut.set");
+        var clearText = Loc.T("settings.shortcut.clear");
+        var setWidth = ImGui.CalcTextSize(setText).X + (style.FramePadding.X * 2f);
+        var clearWidth = ImGui.CalcTextSize(clearText).X + (style.FramePadding.X * 2f);
+        var rightButtonsWidth = setWidth + clearWidth + style.ItemSpacing.X;
         var rowScreenY = ImGui.GetItemRectMin().Y;
         var itemRightScreenX = ImGui.GetItemRectMax().X;
-        var availRightScreenX = ImGui.GetCursorScreenPos().X + ImGui.GetContentRegionAvail().X;
-        if (itemRightScreenX + style.ItemSpacing.X + rightButtonsWidth <= availRightScreenX)
-        {
-            ImGui.SetCursorScreenPos(new Vector2(availRightScreenX - rightButtonsWidth, rowScreenY));
-        }
-        else
-        {
-            ImGui.SameLine();
-        }
+        var targetX = cardInnerRight - rightButtonsWidth;
 
-        if (ImGui.Button("Set Shortcut##SettingsShortcut"))
+        if (itemRightScreenX + style.ItemSpacing.X <= targetX)
+            ImGui.SetCursorScreenPos(new Vector2(targetX, rowScreenY));
+        else
+            ImGui.SameLine();
+
+        if (ImGui.Button($"{setText}##SettingsShortcut"))
             shortcutOverlayWindow.OpenRecording();
 
         ImGui.SameLine();
         ImGui.BeginDisabled(configuration.Shortcut is null);
-        if (ImGui.Button("Clear##SettingsShortcut"))
+        if (ImGui.Button($"{clearText}##SettingsShortcut"))
         {
             configuration.Shortcut = null;
             configuration.Save();
         }
 
         ImGui.EndDisabled();
-        _ = uiScale;
     }
 
     private static void DrawSavePathControls(
@@ -286,22 +327,22 @@ internal static class SettingsSectionsRenderer
             draftState.MarkSavePathEdited();
 
         ImGui.SameLine();
-        if (ImGuiComponents.IconButton("SelectSavePathFolder", FontAwesomeIcon.FolderOpen, browseButtonSize))
+        if (BazookaLensTheme.DrawIconButton("SelectSavePathFolder", FontAwesomeIcon.FolderOpen, browseButtonSize))
             openFolderDialog();
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Select Folder");
+            ImGui.SetTooltip(Loc.T("settings.save_folder.select_tooltip"));
 
         if (commitDraft && !draftState.CommitSavePathDraft(configuration, pathService))
             PluginServices.Log?.Warning("Failed to apply configured screenshot directory: {Error}", draftState.SavePathError ?? "<unknown>");
 
         var isUsingDefault = configuration.SaveDirectory is null;
         ImGui.BeginDisabled(isUsingDefault);
-        if (ImGui.Button("Use Default##SavePath"))
+        if (ImGui.Button($"{Loc.T("settings.save_folder.use_default")}##SavePath"))
             draftState.UseDefaultSavePath(configuration, pathService);
         ImGui.EndDisabled();
 
         ImGui.SameLine();
-        if (ImGui.Button("Open Folder##SavePath"))
+        if (ImGui.Button($"{Loc.T("settings.save_folder.open")}##SavePath"))
         {
             if (!outputActions.TryOpenScreenshotDirectory(out var openError))
                 draftState.SavePathError = openError;
@@ -310,7 +351,7 @@ internal static class SettingsSectionsRenderer
         if (draftState.SavePathError is not null)
         {
             ImGui.SameLine();
-            if (ImGui.Button("Revert##SavePath"))
+            if (ImGui.Button($"{Loc.T("settings.save_folder.revert")}##SavePath"))
                 draftState.RevertSavePathDraft(configuration, pathService);
 
             ImGui.PushStyleColor(ImGuiCol.Text, BazookaLensTheme.ErrorText);
@@ -321,13 +362,20 @@ internal static class SettingsSectionsRenderer
 
     private static void DrawFormatControls(Configuration configuration, float uiScale)
     {
+        var formatLabels = new[]
+        {
+            Loc.T("settings.format.png"),
+            Loc.T("settings.format.jpeg"),
+            Loc.T("settings.format.bmp"),
+        };
+
         var comboWidth = BazookaLensTheme.Scaled(LogicalComboWidth, uiScale);
         var formatIndex = Array.IndexOf(ImageFormats, configuration.ImageFormat);
         if (formatIndex < 0)
             formatIndex = 0;
 
         ImGui.SetNextItemWidth(comboWidth);
-        if (ImGui.Combo("Image Format##SettingsFormat", ref formatIndex, ImageFormatLabels, ImageFormatLabels.Length))
+        if (ImGui.Combo($"{Loc.T("settings.format.label")}##SettingsFormat", ref formatIndex, formatLabels, formatLabels.Length))
         {
             configuration.ImageFormat = ImageFormats[formatIndex];
             configuration.Save();
@@ -340,7 +388,7 @@ internal static class SettingsSectionsRenderer
                 Configuration.MinJpegQuality,
                 Configuration.MaxJpegQuality);
             ImGui.SetNextItemWidth(comboWidth);
-            if (ImGui.SliderInt("JPEG Quality##SettingsJpegQuality", ref jpegQuality, Configuration.MinJpegQuality, Configuration.MaxJpegQuality))
+            if (ImGui.SliderInt($"{Loc.T("settings.format.jpeg_quality")}##SettingsJpegQuality", ref jpegQuality, Configuration.MinJpegQuality, Configuration.MaxJpegQuality))
             {
                 configuration.JpegQuality = jpegQuality;
                 configuration.Save();
@@ -351,34 +399,31 @@ internal static class SettingsSectionsRenderer
         if (shareEdgeIndex < 0)
             shareEdgeIndex = 0;
         ImGui.SetNextItemWidth(comboWidth);
-        if (ImGui.Combo("Share JPG Max Edge##SettingsShareEdge", ref shareEdgeIndex, ShareJpgEdgeLabels, ShareJpgEdgeLabels.Length))
+        if (ImGui.Combo($"{Loc.T("settings.format.share_edge")}##SettingsShareEdge", ref shareEdgeIndex, ShareJpgEdgeLabels, ShareJpgEdgeLabels.Length))
         {
             configuration.ShareJpgMaxEdge = ShareJpgEdgeValues[shareEdgeIndex];
             configuration.Save();
         }
 
         var autoCopy = configuration.AutoCopyFileOnCapture;
-        if (ImGui.Checkbox("Auto-copy saved file to clipboard##SettingsAutoCopy", ref autoCopy))
+        if (ImGui.Checkbox($"{Loc.T("settings.format.auto_copy")}##SettingsAutoCopy", ref autoCopy))
         {
             configuration.AutoCopyFileOnCapture = autoCopy;
             configuration.Save();
         }
 
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Automatically copy each saved screenshot file (CF_HDROP) to the clipboard.");
+            ImGui.SetTooltip(Loc.T("settings.format.auto_copy_tooltip"));
 
         var embedMetadata = configuration.EmbedMetadata;
-        if (ImGui.Checkbox("Embed technical metadata in PNG/JPEG (opt-in)##SettingsEmbedMetadata", ref embedMetadata))
+        if (ImGui.Checkbox($"{Loc.T("settings.format.embed_metadata")}##SettingsEmbedMetadata", ref embedMetadata))
         {
             configuration.EmbedMetadata = embedMetadata;
             configuration.Save();
         }
 
         if (ImGui.IsItemHovered())
-        {
-            ImGui.SetTooltip(
-                "Embeds scale, source/output resolution, capture source, ReShade preset filename, zone name, and UTC timestamp.\nCharacter name, world name, and OS username are never included.");
-        }
+            ImGui.SetTooltip(Loc.T("settings.format.embed_metadata_tooltip"));
     }
 
     private static void DrawFilenameTemplateControls(
@@ -394,20 +439,24 @@ internal static class SettingsSectionsRenderer
         draftState.SyncFileNameTemplateIfClean(configuration);
 
         var useDateSubfolder = configuration.UseDateSubfolder;
-        if (ImGui.Checkbox("Organize into date subfolders (yyyy-MM-dd)##SettingsDateSubfolder", ref useDateSubfolder))
+        if (ImGui.Checkbox($"{Loc.T("settings.template.date_subfolder")}##SettingsDateSubfolder", ref useDateSubfolder))
         {
             configuration.UseDateSubfolder = useDateSubfolder;
             configuration.Save();
         }
 
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Saves screenshots into a yyyy-MM-dd subfolder inside your output directory.");
+            ImGui.SetTooltip(Loc.T("settings.template.date_subfolder_tooltip"));
 
         var isCustomTemplate = !string.Equals(
             configuration.FileNameTemplate,
             CapturePathTemplate.DefaultTemplate,
             StringComparison.Ordinal);
-        var resetButtonReserve = isCustomTemplate ? BazookaLensTheme.Scaled(58f, uiScale) : 0f;
+        var style = ImGui.GetStyle();
+        var resetLabel = Loc.T("common.reset");
+        var resetButtonReserve = isCustomTemplate
+            ? ImGui.CalcTextSize(resetLabel).X + (style.FramePadding.X * 2f) + style.ItemSpacing.X
+            : 0f;
         ImGui.SetNextItemWidth(MathF.Max(BazookaLensTheme.Scaled(160f, uiScale), innerWidth - resetButtonReserve));
         var templateText = draftState.FileNameTemplateDraft;
         var submitted = ImGui.InputText(
@@ -430,15 +479,15 @@ internal static class SettingsSectionsRenderer
         if (isCustomTemplate)
         {
             ImGui.SameLine();
-            if (ImGui.Button("Reset##SettingsTemplateReset"))
+            if (ImGui.Button($"{resetLabel}##SettingsTemplateReset"))
                 draftState.ResetFileNameTemplate(configuration);
         }
 
         // Quick clickable token chips wrapped cleanly inside the card width.
         var rowStartScreenX = ImGui.GetCursorScreenPos().X;
         var availRight = rowStartScreenX + innerWidth;
-        var spacingX = ImGui.GetStyle().ItemSpacing.X;
-        var framePadX = ImGui.GetStyle().FramePadding.X * 2f;
+        var spacingX = style.ItemSpacing.X;
+        var framePadX = style.FramePadding.X * 2f;
         for (var i = 0; i < CapturePathTemplate.SupportedTokens.Length; i++)
         {
             var (token, description) = CapturePathTemplate.SupportedTokens[i];
@@ -461,7 +510,7 @@ internal static class SettingsSectionsRenderer
             }
 
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip($"Insert {token}: {description}");
+                ImGui.SetTooltip(Loc.Tf("settings.template.insert_tooltip", token, description));
         }
 
         // Live filename preview inside a subtle recessed dark box.
@@ -496,8 +545,8 @@ internal static class SettingsSectionsRenderer
             sampleContext);
 
         ImGui.Spacing();
-        var previewPad = BazookaLensTheme.Scaled(new Vector2(6f, 4f), uiScale);
-        var previewText = $"Preview: {preview}";
+        var previewPad = BazookaLensTheme.Scaled(new Vector2(8f, 5f), uiScale);
+        var previewText = Loc.Tf("settings.template.preview", preview);
         var boxTextWidth = MathF.Max(60f, innerWidth - (previewPad.X * 2f));
         var textSize = ImGui.CalcTextSize(previewText, false, boxTextWidth);
         var boxMin = ImGui.GetCursorScreenPos();
@@ -512,45 +561,44 @@ internal static class SettingsSectionsRenderer
 
     private static void DrawCaptureBehaviorCard(Configuration configuration, float uiScale)
     {
-        var card = BazookaLensTheme.BeginSurfaceCard(uiScale, new Vector2(8f, 7f));
-        ScaleSectionRenderer.DrawSectionHeader("CAPTURE BEHAVIOR");
+        var card = BazookaLensTheme.BeginSurfaceCard(uiScale, new Vector2(10f, 8f));
+        ScaleSectionRenderer.DrawSectionHeader(Loc.T("settings.section.behavior"));
         ImGui.Spacing();
 
         var keepGameUi = configuration.KeepGameUi;
-        if (ImGui.Checkbox("Keep game UI##SettingsKeepGameUi", ref keepGameUi))
+        if (ImGui.Checkbox($"{Loc.T("settings.behavior.keep_ui")}##SettingsKeepGameUi", ref keepGameUi))
         {
             configuration.KeepGameUi = keepGameUi;
             configuration.Save();
         }
 
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("When enabled, Bazooka Lens will not hide the FFXIV HUD before capturing.");
+            ImGui.SetTooltip(Loc.T("settings.behavior.keep_ui_tooltip"));
 
         if (configuration.KeepGameUi)
         {
             ImGui.PushStyleColor(ImGuiCol.Text, BazookaLensTheme.WarningText);
-            ImGui.TextWrapped(
-                "Note: Capture runs after ImGui. Other open Dalamud plugin windows will also be included in the screenshot while Keep game UI is enabled.");
+            ImGui.TextWrapped(Loc.T("settings.behavior.keep_ui_note"));
             ImGui.PopStyleColor();
         }
 
         var saveRawCopy = configuration.SaveRawCopy;
-        if (ImGui.Checkbox("Save pre-ReShade raw copy (_raw)##SettingsSaveRawCopy", ref saveRawCopy))
+        if (ImGui.Checkbox($"{Loc.T("settings.behavior.save_raw")}##SettingsSaveRawCopy", ref saveRawCopy))
         {
             configuration.SaveRawCopy = saveRawCopy;
             configuration.Save();
         }
 
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("When ReShade post-effects capture is active, also saves the exact same frame before ReShade effects as {name}_raw.{ext}.");
+            ImGui.SetTooltip(Loc.T("settings.behavior.save_raw_tooltip"));
 
         BazookaLensTheme.EndSurfaceCard(in card);
     }
 
     private static void DrawGuidesAndOverlayCard(Configuration configuration, float uiScale)
     {
-        var card = BazookaLensTheme.BeginSurfaceCard(uiScale, new Vector2(8f, 7f));
-        ScaleSectionRenderer.DrawSectionHeader("GUIDES & OVERLAY STYLE");
+        var card = BazookaLensTheme.BeginSurfaceCard(uiScale, new Vector2(10f, 8f));
+        ScaleSectionRenderer.DrawSectionHeader(Loc.T("settings.section.guides"));
         ImGui.Spacing();
 
         var sliderWidth = BazookaLensTheme.Scaled(LogicalComboWidth, uiScale);
@@ -558,7 +606,7 @@ internal static class SettingsSectionsRenderer
 
         var guideOpacityPct = Math.Clamp(configuration.GuideOpacity, Configuration.MinGuideOpacity, Configuration.MaxGuideOpacity) * 100f;
         ImGui.SetNextItemWidth(sliderWidth);
-        if (ImGui.SliderFloat("Guide opacity##SettingsGuideOpacity", ref guideOpacityPct, 15f, 100f, "%.0f%%"))
+        if (ImGui.SliderFloat($"{Loc.T("settings.guides.opacity")}##SettingsGuideOpacity", ref guideOpacityPct, 15f, 100f, "%.0f%%"))
         {
             configuration.GuideOpacity = Math.Clamp(guideOpacityPct / 100f, Configuration.MinGuideOpacity, Configuration.MaxGuideOpacity);
             changed = true;
@@ -566,7 +614,7 @@ internal static class SettingsSectionsRenderer
 
         var guideColor = BazookaLensTheme.ColorFromRgba(configuration.GuideColorRgba, 1f);
         var guideRgb = new Vector3(guideColor.X, guideColor.Y, guideColor.Z);
-        if (ImGui.ColorEdit3("Guide color##SettingsGuideColor", ref guideRgb, ImGuiColorEditFlags.NoInputs | ImGuiColorEditFlags.DisplayHex))
+        if (ImGui.ColorEdit3($"{Loc.T("settings.guides.color")}##SettingsGuideColor", ref guideRgb, ImGuiColorEditFlags.NoInputs | ImGuiColorEditFlags.DisplayHex))
         {
             configuration.GuideColorRgba = BazookaLensTheme.RgbaFromColor(new Vector4(guideRgb.X, guideRgb.Y, guideRgb.Z, 1f));
             changed = true;
@@ -575,7 +623,7 @@ internal static class SettingsSectionsRenderer
         if (configuration.GuideColorRgba != Configuration.DefaultGuideColorRgba)
         {
             ImGui.SameLine();
-            if (ImGui.Button("Reset##SettingsGuideColorReset"))
+            if (ImGui.Button($"{Loc.T("common.reset")}##SettingsGuideColorReset"))
             {
                 configuration.GuideColorRgba = Configuration.DefaultGuideColorRgba;
                 changed = true;
@@ -584,7 +632,7 @@ internal static class SettingsSectionsRenderer
 
         var overlayVeilPct = Math.Clamp(configuration.OverlayVeilOpacity, Configuration.MinVeilOpacity, Configuration.MaxVeilOpacity) * 100f;
         ImGui.SetNextItemWidth(sliderWidth);
-        if (ImGui.SliderFloat("Edit overlay veil##SettingsOverlayVeil", ref overlayVeilPct, 0f, 85f, "%.0f%%"))
+        if (ImGui.SliderFloat($"{Loc.T("settings.guides.overlay_veil")}##SettingsOverlayVeil", ref overlayVeilPct, 0f, 85f, "%.0f%%"))
         {
             configuration.OverlayVeilOpacity = Math.Clamp(overlayVeilPct / 100f, Configuration.MinVeilOpacity, Configuration.MaxVeilOpacity);
             changed = true;
@@ -592,21 +640,21 @@ internal static class SettingsSectionsRenderer
 
         var previewVeilPct = Math.Clamp(configuration.PreviewVeilOpacity, Configuration.MinVeilOpacity, Configuration.MaxVeilOpacity) * 100f;
         ImGui.SetNextItemWidth(sliderWidth);
-        if (ImGui.SliderFloat("Preview veil##SettingsPreviewVeil", ref previewVeilPct, 0f, 85f, "%.0f%%"))
+        if (ImGui.SliderFloat($"{Loc.T("settings.guides.preview_veil")}##SettingsPreviewVeil", ref previewVeilPct, 0f, 85f, "%.0f%%"))
         {
             configuration.PreviewVeilOpacity = Math.Clamp(previewVeilPct / 100f, Configuration.MinVeilOpacity, Configuration.MaxVeilOpacity);
             changed = true;
         }
 
         var snapEnabled = configuration.RegionSnapEnabled;
-        if (ImGui.Checkbox("Magnetic snap in Region Editor##SettingsRegionSnap", ref snapEnabled))
+        if (ImGui.Checkbox($"{Loc.T("settings.guides.snap")}##SettingsRegionSnap", ref snapEnabled))
         {
             configuration.RegionSnapEnabled = snapEnabled;
             changed = true;
         }
 
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Snap crop edges and center to viewport centerlines and borders (hold Alt to temporarily bypass).");
+            ImGui.SetTooltip(Loc.T("settings.guides.snap_tooltip"));
 
         if (changed)
             configuration.Save();
@@ -619,29 +667,44 @@ internal static class SettingsSectionsRenderer
         Func<bool>? testShutterSound,
         float uiScale)
     {
+        var toastPositionLabels = new[]
+        {
+            Loc.T("settings.toast_pos.top_center"),
+            Loc.T("settings.toast_pos.top_right"),
+            Loc.T("settings.toast_pos.bottom_right"),
+            Loc.T("settings.toast_pos.bottom_center"),
+        };
+
+        var dockEdgeLabels = new[]
+        {
+            Loc.T("settings.dock.top"),
+            Loc.T("settings.dock.bottom"),
+            Loc.T("settings.dock.floating"),
+        };
+
         var comboWidth = BazookaLensTheme.Scaled(LogicalComboWidth, uiScale);
         var changed = false;
 
-        var card1 = BazookaLensTheme.BeginSurfaceCard(uiScale, new Vector2(8f, 7f));
-        ScaleSectionRenderer.DrawSectionHeader("CAPTURE FEEDBACK");
+        var card1 = BazookaLensTheme.BeginSurfaceCard(uiScale, new Vector2(10f, 8f));
+        ScaleSectionRenderer.DrawSectionHeader(Loc.T("settings.section.feedback"));
         ImGui.Spacing();
 
         var showProgressHud = configuration.ShowCaptureProgressHud;
-        if (ImGui.Checkbox("Show capture progress HUD##SettingsProgressHud", ref showProgressHud))
+        if (ImGui.Checkbox($"{Loc.T("settings.feedback.hud")}##SettingsProgressHud", ref showProgressHud))
         {
             configuration.ShowCaptureProgressHud = showProgressHud;
             changed = true;
         }
 
         var enableShutterFlash = configuration.EnableShutterFlash;
-        if (ImGui.Checkbox("Shutter flash##SettingsShutterFlash", ref enableShutterFlash))
+        if (ImGui.Checkbox($"{Loc.T("settings.feedback.flash")}##SettingsShutterFlash", ref enableShutterFlash))
         {
             configuration.EnableShutterFlash = enableShutterFlash;
             changed = true;
         }
 
         var enableShutterSound = configuration.EnableShutterSound;
-        if (ImGui.Checkbox("Shutter sound (FF14 SE)##SettingsShutterSound", ref enableShutterSound))
+        if (ImGui.Checkbox($"{Loc.T("settings.feedback.sound")}##SettingsShutterSound", ref enableShutterSound))
         {
             configuration.EnableShutterSound = enableShutterSound;
             changed = true;
@@ -650,14 +713,14 @@ internal static class SettingsSectionsRenderer
         if (testShutterSound is not null)
         {
             ImGui.SameLine();
-            if (ImGui.Button("Test##ShutterSoundTest"))
+            if (ImGui.Button($"{Loc.T("settings.feedback.test")}##ShutterSoundTest"))
                 _ = testShutterSound();
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("Play FF14 native screenshot sound (SE 33)");
+                ImGui.SetTooltip(Loc.T("settings.feedback.test_tooltip"));
         }
 
         var showCompletionToast = configuration.ShowCompletionToast;
-        if (ImGui.Checkbox("Show completion toast##SettingsCompletionToast", ref showCompletionToast))
+        if (ImGui.Checkbox($"{Loc.T("settings.feedback.toast")}##SettingsCompletionToast", ref showCompletionToast))
         {
             configuration.ShowCompletionToast = showCompletionToast;
             changed = true;
@@ -670,14 +733,14 @@ internal static class SettingsSectionsRenderer
         if (toastPosIndex < 0)
             toastPosIndex = 0;
         ImGui.SetNextItemWidth(comboWidth);
-        if (ImGui.Combo("Toast position##SettingsToastPosition", ref toastPosIndex, ToastPositionLabels, ToastPositionLabels.Length))
+        if (ImGui.Combo($"{Loc.T("settings.feedback.toast_pos")}##SettingsToastPosition", ref toastPosIndex, toastPositionLabels, toastPositionLabels.Length))
         {
             configuration.ToastPosition = ToastPositions[toastPosIndex];
             changed = true;
         }
 
         var showToastThumb = configuration.ShowToastThumbnail;
-        if (ImGui.Checkbox("Show toast thumbnail##SettingsToastThumb", ref showToastThumb))
+        if (ImGui.Checkbox($"{Loc.T("settings.feedback.toast_thumb")}##SettingsToastThumb", ref showToastThumb))
         {
             configuration.ShowToastThumbnail = showToastThumb;
             changed = true;
@@ -690,35 +753,35 @@ internal static class SettingsSectionsRenderer
 
         ImGui.Spacing();
 
-        var card2 = BazookaLensTheme.BeginSurfaceCard(uiScale, new Vector2(8f, 7f));
-        ScaleSectionRenderer.DrawSectionHeader("GPOSE MINI VIEWFINDER BAR");
+        var card2 = BazookaLensTheme.BeginSurfaceCard(uiScale, new Vector2(10f, 8f));
+        ScaleSectionRenderer.DrawSectionHeader(Loc.T("settings.section.minibar"));
         ImGui.Spacing();
 
         var autoOpenMini = configuration.MiniBarAutoOpenInGpose;
-        if (ImGui.Checkbox("Auto-open Mini Bar when entering GPose##SettingsMiniAutoOpen", ref autoOpenMini))
+        if (ImGui.Checkbox($"{Loc.T("settings.minibar.auto_open")}##SettingsMiniAutoOpen", ref autoOpenMini))
         {
             configuration.MiniBarAutoOpenInGpose = autoOpenMini;
             changed = true;
         }
 
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Opens the compact viewfinder bar on entering GPose if the main window is closed.");
+            ImGui.SetTooltip(Loc.T("settings.minibar.auto_open_tooltip"));
 
         var autoCloseMini = configuration.MiniBarAutoCloseOnLeaveGpose;
-        if (ImGui.Checkbox("Auto-close Mini Bar when leaving GPose##SettingsMiniAutoClose", ref autoCloseMini))
+        if (ImGui.Checkbox($"{Loc.T("settings.minibar.auto_close")}##SettingsMiniAutoClose", ref autoCloseMini))
         {
             configuration.MiniBarAutoCloseOnLeaveGpose = autoCloseMini;
             changed = true;
         }
 
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Closes the Mini Bar on leaving GPose if it was automatically opened for that session.");
+            ImGui.SetTooltip(Loc.T("settings.minibar.auto_close_tooltip"));
 
         var dockIndex = Array.IndexOf(DockEdges, configuration.MiniBarDockEdge);
         if (dockIndex < 0)
             dockIndex = 0;
         ImGui.SetNextItemWidth(comboWidth);
-        if (ImGui.Combo("Mini Bar dock edge##SettingsMiniDockEdge", ref dockIndex, DockEdgeLabels, DockEdgeLabels.Length))
+        if (ImGui.Combo($"{Loc.T("settings.minibar.dock")}##SettingsMiniDockEdge", ref dockIndex, dockEdgeLabels, dockEdgeLabels.Length))
         {
             configuration.MiniBarDockEdge = DockEdges[dockIndex];
             changed = true;
@@ -727,7 +790,7 @@ internal static class SettingsSectionsRenderer
         if (configuration.MiniBarDockEdge != MiniBarDockEdge.Floating && MathF.Abs(configuration.MiniBarOffsetX) > 1f)
         {
             ImGui.SameLine();
-            if (ImGui.Button("Center##SettingsMiniCenter"))
+            if (ImGui.Button($"{Loc.T("settings.minibar.center")}##SettingsMiniCenter"))
             {
                 configuration.MiniBarOffsetX = 0f;
                 changed = true;
@@ -757,15 +820,15 @@ internal static class SettingsSectionsRenderer
     {
         draftState.SyncExtraWaitIfClean(configuration);
 
-        var card1 = BazookaLensTheme.BeginSurfaceCard(uiScale, new Vector2(8f, 7f));
-        ScaleSectionRenderer.DrawSectionHeader("EXTRA WAIT FRAMES");
+        var card1 = BazookaLensTheme.BeginSurfaceCard(uiScale, new Vector2(10f, 8f));
+        ScaleSectionRenderer.DrawSectionHeader(Loc.T("settings.section.extra_wait"));
         ImGui.Spacing();
-        ImGui.TextColored(BazookaLensTheme.MutedText, "Focus recovery is automatic. Usually no extra delay is needed.");
+        ImGui.TextColored(BazookaLensTheme.MutedText, Loc.T("settings.diag.extra_wait_hint"));
 
         ImGui.SetNextItemWidth(BazookaLensTheme.Scaled(LogicalNumberInputWidth, uiScale));
         var extraWait = draftState.ExtraWaitFramesDraft;
         var submitted = ImGui.InputInt(
-            "Additional wait frames##SettingsExtraWait",
+            $"{Loc.T("settings.diag.extra_wait_label")}##SettingsExtraWait",
             ref extraWait,
             0,
             0,
@@ -788,12 +851,12 @@ internal static class SettingsSectionsRenderer
         ImGui.AlignTextToFramePadding();
         ImGui.TextColored(
             BazookaLensTheme.MutedText,
-            string.Create(CultureInfo.InvariantCulture, $"~{displayFrames / 60.0:0.0}s @ 60fps"));
+            Loc.Tf("settings.diag.extra_wait_approx", (displayFrames / 60.0).ToString("0.0", CultureInfo.InvariantCulture)));
 
         if (configuration.ExtraWaitFrames > 0)
         {
             ImGui.SameLine();
-            if (ImGui.Button("Reset (0)##ExtraWait"))
+            if (ImGui.Button($"{Loc.T("settings.diag.reset_zero")}##ExtraWait"))
                 draftState.ResetExtraWait(configuration);
         }
 
@@ -805,28 +868,28 @@ internal static class SettingsSectionsRenderer
         var presetLabel = string.IsNullOrWhiteSpace(diag.PresetPath)
             ? "<none>"
             : Path.GetFileName(diag.PresetPath.Trim());
-        var dofLabel = string.IsNullOrWhiteSpace(diag.ActiveDofName) ? "None" : diag.ActiveDofName;
-        var techniqueLabel = diag.EnabledTechniqueCount?.ToString(CultureInfo.InvariantCulture) ?? "N/A";
+        var dofLabel = string.IsNullOrWhiteSpace(diag.ActiveDofName) ? Loc.T("common.none") : diag.ActiveDofName;
+        var techniqueLabel = diag.EnabledTechniqueCount?.ToString(CultureInfo.InvariantCulture) ?? Loc.T("common.na");
         var focusLabel = diag.LastMeasuredFocus is { } focus
             ? focus.ToString("0.0000", CultureInfo.InvariantCulture)
-            : "N/A";
-        var versionLabel = string.IsNullOrWhiteSpace(diag.RuntimeVersion) ? "N/A" : diag.RuntimeVersion;
+            : Loc.T("common.na");
+        var versionLabel = string.IsNullOrWhiteSpace(diag.RuntimeVersion) ? Loc.T("common.na") : diag.RuntimeVersion;
 
-        var card2 = BazookaLensTheme.BeginSurfaceCard(uiScale, new Vector2(8f, 7f));
-        ScaleSectionRenderer.DrawSectionHeader("RUNTIME STATUS");
+        var card2 = BazookaLensTheme.BeginSurfaceCard(uiScale, new Vector2(10f, 8f));
+        ScaleSectionRenderer.DrawSectionHeader(Loc.T("settings.section.runtime_status"));
         ImGui.Spacing();
 
         if (ImGui.BeginTable("##DiagnosticsStatusTable", 2, ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.SizingStretchProp))
         {
-            ImGui.TableSetupColumn("Key", ImGuiTableColumnFlags.WidthFixed, BazookaLensTheme.Scaled(120f, uiScale));
+            ImGui.TableSetupColumn("Key", ImGuiTableColumnFlags.WidthFixed, BazookaLensTheme.Scaled(126f, uiScale));
             ImGui.TableSetupColumn("Value", ImGuiTableColumnFlags.WidthStretch);
 
-            DrawStatusRow("Viewport", string.Create(CultureInfo.InvariantCulture, $"{viewportWidth}x{viewportHeight} (Max safe: {CaptureDraftState.FormatScale(maxSafeScale)}x)"));
-            DrawStatusRow("ReShade", $"{diag.UiStatus.ShortLabel} (v{versionLabel})");
-            DrawStatusRow("Preset", presetLabel);
-            DrawStatusRow("Active DOF", dofLabel);
-            DrawStatusRow("Active techniques", techniqueLabel);
-            DrawStatusRow("Last focus:", focusLabel);
+            DrawStatusRow(Loc.T("settings.diag.key_viewport"), string.Create(CultureInfo.InvariantCulture, $"{viewportWidth}x{viewportHeight} ({Loc.Tf("size.max_scale", CaptureDraftState.FormatScale(maxSafeScale))})"));
+            DrawStatusRow(Loc.T("settings.diag.key_reshade"), $"{diag.UiStatus.ShortLabel} (v{versionLabel})");
+            DrawStatusRow(Loc.T("settings.diag.key_preset"), presetLabel);
+            DrawStatusRow(Loc.T("settings.diag.key_dof"), dofLabel);
+            DrawStatusRow(Loc.T("settings.diag.key_techniques"), techniqueLabel);
+            DrawStatusRow(Loc.T("settings.diag.key_focus"), focusLabel);
 
             ImGui.EndTable();
         }
@@ -835,50 +898,66 @@ internal static class SettingsSectionsRenderer
 
         ImGui.Spacing();
 
-        // Recovery action buttons (uniform full height).
+        // Recovery action buttons wrapped cleanly inside available width.
+        var availRight = ImGui.GetCursorScreenPos().X + ImGui.GetContentRegionAvail().X;
+        var spacingX = ImGui.GetStyle().ItemSpacing.X;
         var first = true;
-        if (refreshReShadeAsync is not null)
+
+        void PlaceNext(float btnWidth)
         {
-            if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.SyncAlt, "Refresh ReShade##Diag"))
+            if (first)
             {
-                _ = refreshReShadeAsync();
-                outputActions.SetFeedback("Refreshing ReShade status...", isError: false);
+                first = false;
+                return;
             }
 
-            first = false;
+            if (ImGui.GetItemRectMax().X + spacingX + btnWidth <= availRight)
+                ImGui.SameLine();
+        }
+
+        if (refreshReShadeAsync is not null)
+        {
+            var label = Loc.T("settings.diag.refresh_reshade");
+            PlaceNext(BazookaLensTheme.MeasureIconTextButtonWidth(FontAwesomeIcon.SyncAlt, label, uiScale));
+            if (BazookaLensTheme.DrawIconTextButton("DiagRefresh", FontAwesomeIcon.SyncAlt, label, uiScale))
+            {
+                _ = refreshReShadeAsync();
+                outputActions.SetFeedback(Loc.T("settings.diag.refresh_started"), isError: false);
+            }
         }
 
         if (restoreDisplayAsync is not null)
         {
-            if (!first) ImGui.SameLine();
-            if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Expand, "Restore Display##Diag"))
+            var label = Loc.T("settings.diag.restore_display");
+            PlaceNext(BazookaLensTheme.MeasureIconTextButtonWidth(FontAwesomeIcon.Expand, label, uiScale));
+            if (BazookaLensTheme.DrawIconTextButton("DiagRestoreDisp", FontAwesomeIcon.Expand, label, uiScale))
                 _ = restoreDisplayAsync();
-            first = false;
         }
 
         if (restoreUiAsync is not null)
         {
-            if (!first) ImGui.SameLine();
-            if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Eye, "Restore UI##Diag"))
+            var label = Loc.T("settings.diag.restore_ui");
+            PlaceNext(BazookaLensTheme.MeasureIconTextButtonWidth(FontAwesomeIcon.Eye, label, uiScale));
+            if (BazookaLensTheme.DrawIconTextButton("DiagRestoreUi", FontAwesomeIcon.Eye, label, uiScale))
                 _ = restoreUiAsync();
-            first = false;
         }
 
         if (buildDiagnosticReport is not null)
         {
-            if (!first) ImGui.SameLine();
-            if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Copy, "Copy Report##Diag"))
+            var label = Loc.T("settings.diag.copy_report");
+            PlaceNext(BazookaLensTheme.MeasureIconTextButtonWidth(FontAwesomeIcon.Copy, label, uiScale));
+            if (BazookaLensTheme.DrawIconTextButton("DiagCopyReport", FontAwesomeIcon.Copy, label, uiScale))
             {
                 try
                 {
                     var report = buildDiagnosticReport(viewportWidth, viewportHeight);
                     ImGui.SetClipboardText(report);
-                    outputActions.SetFeedback("Diagnostic report copied (user paths redacted).", isError: false);
+                    outputActions.SetFeedback(Loc.T("settings.diag.report_copied"), isError: false);
                 }
                 catch (Exception ex)
                 {
                     PluginServices.Log?.Warning(ex, "Failed to build diagnostic report.");
-                    outputActions.SetFeedback($"Diagnostic report failed: {ex.Message}", isError: true);
+                    outputActions.SetFeedback(Loc.Tf("settings.diag.report_failed", ex.Message), isError: true);
                 }
             }
         }

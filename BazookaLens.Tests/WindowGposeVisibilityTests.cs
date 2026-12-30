@@ -25,10 +25,10 @@ public sealed class WindowGposeVisibilityTests
             shortcutOverlay);
 
         Assert.True(mainWindow.ForceMainWindow);
-        Assert.Equal(new Vector2(360f, 440f), mainWindow.Size);
+        Assert.Equal(new Vector2(380f, 465f), mainWindow.Size);
         Assert.NotNull(mainWindow.SizeConstraints);
-        Assert.Equal(new Vector2(340f, 390f), mainWindow.SizeConstraints!.Value.MinimumSize);
-        Assert.Equal(new Vector2(620f, 900f), mainWindow.SizeConstraints!.Value.MaximumSize);
+        Assert.Equal(new Vector2(355f, 420f), mainWindow.SizeConstraints!.Value.MinimumSize);
+        Assert.Equal(new Vector2(640f, 900f), mainWindow.SizeConstraints!.Value.MaximumSize);
         Assert.Equal(2, mainWindow.TitleBarButtons.Count);
     }
 

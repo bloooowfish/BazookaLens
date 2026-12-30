@@ -1,6 +1,7 @@
 using System;
 using System.Numerics;
 using BazookaLens.Capture;
+using BazookaLens.Localization;
 using BazookaLens.UI;
 using BazookaLens.UI.Theme;
 using Dalamud.Bindings.ImGui;
@@ -277,7 +278,7 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
     internal static string FormatCountdownHeadline(int remainingSecondsCeil)
     {
         var secs = Math.Max(1, remainingSecondsCeil);
-        return $"Capturing in {secs}s...";
+        return Loc.Tf("feedback.countdown", secs);
     }
 
     private static bool ReadShouldUseReducedMotion()

@@ -4,6 +4,7 @@ using System.Numerics;
 using System.Threading.Tasks;
 using BazookaLens.Capture;
 using BazookaLens.Diagnostics;
+using BazookaLens.Localization;
 using BazookaLens.UI;
 using BazookaLens.UI.Actions;
 using BazookaLens.UI.State;
@@ -35,6 +36,7 @@ internal sealed class SettingsWindow : Window, IDisposable
     private readonly Func<Task>? restoreDisplayAsync;
     private readonly Func<Task>? restoreUiAsync;
     private readonly Func<int, int, string>? buildDiagnosticReport;
+    private readonly Action<UiLanguage>? onLanguageChanged;
     private bool pushedWindowChrome;
 
     public SettingsWindow(
@@ -50,7 +52,8 @@ internal sealed class SettingsWindow : Window, IDisposable
         Func<Task>? refreshReShadeAsync = null,
         Func<Task>? restoreDisplayAsync = null,
         Func<Task>? restoreUiAsync = null,
-        Func<int, int, string>? buildDiagnosticReport = null)
+        Func<int, int, string>? buildDiagnosticReport = null,
+        Action<UiLanguage>? onLanguageChanged = null)
         : base("Bazooka Lens Settings###BazookaLensSettings", ImGuiWindowFlags.None, forceMainWindow: true)
     {
         this.configuration = configuration;
@@ -66,6 +69,7 @@ internal sealed class SettingsWindow : Window, IDisposable
         this.restoreDisplayAsync = restoreDisplayAsync;
         this.restoreUiAsync = restoreUiAsync;
         this.buildDiagnosticReport = buildDiagnosticReport;
+        this.onLanguageChanged = onLanguageChanged;
 
         this.Size = InitialWindowSize;
         this.SizeCondition = ImGuiCond.FirstUseEver;
@@ -94,6 +98,7 @@ internal sealed class SettingsWindow : Window, IDisposable
 
     public override void PreDraw()
     {
+        this.WindowName = $"{Loc.T("window.settings")}###BazookaLensSettings";
         BazookaLensTheme.PushWindowChrome(BazookaLensTheme.UiScale);
         this.pushedWindowChrome = true;
     }
@@ -129,6 +134,7 @@ internal sealed class SettingsWindow : Window, IDisposable
             this.restoreDisplayAsync,
             this.restoreUiAsync,
             this.buildDiagnosticReport,
+            this.ApplyLanguage,
             viewportWidth,
             viewportHeight,
             maxSafeScale,
@@ -137,6 +143,14 @@ internal sealed class SettingsWindow : Window, IDisposable
 
         this.folderDialogManager.Draw();
         this.focusTracker.ReportSourceActive(TextInputFocusTracker.SettingsWindowSource, textInputActive);
+    }
+
+    private void ApplyLanguage(UiLanguage language)
+    {
+        if (this.onLanguageChanged is not null)
+            this.onLanguageChanged(language);
+        else
+            Loc.Apply(language, PluginServices.PluginInterface?.UiLanguage);
     }
 
     private void OpenSavePathFolderDialog()

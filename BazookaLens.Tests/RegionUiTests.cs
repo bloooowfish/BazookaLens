@@ -12,8 +12,8 @@ public sealed class RegionUiTests
     public void FrameControlsUseSegmentedFullRegionButtonsAndKeepOverlayAndPreviewClickable()
     {
         var source = ReadRegionSectionSource();
-        var fullIndex = source.IndexOf("Full##FrameModeFull", StringComparison.Ordinal);
-        var regionIndex = source.IndexOf("Region##FrameModeRegion", StringComparison.Ordinal);
+        var fullIndex = source.IndexOf("##FrameModeFull", StringComparison.Ordinal);
+        var regionIndex = source.IndexOf("##FrameModeRegion", StringComparison.Ordinal);
         var editOverlayIndex = source.IndexOf("\"EditOverlay\"", StringComparison.Ordinal);
         var previewToggleIndex = source.IndexOf("\"FramingPreview\"", StringComparison.Ordinal);
         var beginDisabledIndex = source.IndexOf("ImGui.BeginDisabled(!configuration.RegionEnabled)", StringComparison.Ordinal);

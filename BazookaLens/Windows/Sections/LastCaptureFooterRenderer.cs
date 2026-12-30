@@ -3,18 +3,18 @@ using System.Globalization;
 using System.IO;
 using System.Numerics;
 using BazookaLens.Capture;
+using BazookaLens.Localization;
 using BazookaLens.UI;
 using BazookaLens.UI.Actions;
 using BazookaLens.UI.Theme;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
-using Dalamud.Interface.Components;
 
 namespace BazookaLens.Windows.Sections;
 
 internal static class LastCaptureFooterRenderer
 {
-    private static readonly Vector2 LogicalThumbnailSize = new(72f, 40f);
+    private static readonly Vector2 LogicalThumbnailSize = new(76f, 43f);
 
     public static void Draw(
         Configuration configuration,
@@ -30,7 +30,7 @@ internal static class LastCaptureFooterRenderer
         Action<Guid>? openLoupeForEntry = null)
     {
         var childFlags = ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse;
-        var padding = BazookaLensTheme.Scaled(new Vector2(6f, 6f), uiScale);
+        var padding = BazookaLensTheme.Scaled(new Vector2(8f, 7f), uiScale);
         ImGui.PushStyleColor(ImGuiCol.ChildBg, BazookaLensTheme.SurfaceCardAltFill);
         ImGui.PushStyleColor(ImGuiCol.Border, BazookaLensTheme.SurfaceCardBorder);
         ImGui.PushStyleVar(ImGuiStyleVar.ChildRounding, BazookaLensTheme.Scaled(BazookaLensTheme.CardRounding, uiScale));
@@ -74,7 +74,8 @@ internal static class LastCaptureFooterRenderer
 
         var gap = BazookaLensTheme.Scaled(8f, uiScale);
         var rightX = thumbMax.X + gap;
-        var rightWidth = MathF.Max(40f, (contentStart.X + availSize.X) - rightX);
+        var rightEdge = contentStart.X + availSize.X;
+        var rightWidth = MathF.Max(40f, rightEdge - rightX);
         var (statusText, tooltipText, statusColor) = ResolveStatusLine(
             pendingCount,
             currentSavingFile,
@@ -98,7 +99,7 @@ internal static class LastCaptureFooterRenderer
         if (ImGui.IsItemHovered() && !string.IsNullOrWhiteSpace(tooltipText))
             ImGui.SetTooltip(tooltipText);
 
-        // Line 2: compact uniform icon button bar aligned cleanly to thumbnail bottom.
+        // Line 2: compact uniform bordered icon button bar aligned cleanly to thumbnail bottom.
         var btnHeight = ImGui.GetFrameHeight();
         var btnSize = new Vector2(btnHeight, btnHeight);
         var buttonRowY = MathF.Max(line1Pos.Y + line1Height + BazookaLensTheme.Scaled(2f, uiScale), thumbMax.Y - btnHeight);
@@ -111,57 +112,68 @@ internal static class LastCaptureFooterRenderer
 
         if (toggleHistoryWindow is null)
         {
-            if (ImGuiComponents.IconButton("LastOpen", FontAwesomeIcon.ExternalLinkAlt, btnSize))
+            if (BazookaLensTheme.DrawIconButton("LastOpen", FontAwesomeIcon.ExternalLinkAlt, btnSize))
                 outputActions.OpenFile(outputPath);
             if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-                ImGui.SetTooltip("Open saved screenshot");
+                ImGui.SetTooltip(Loc.T("footer.tooltip.open"));
             ImGui.SameLine();
         }
 
-        if (ImGuiComponents.IconButton("LastCopy", FontAwesomeIcon.Copy, btnSize))
+        if (BazookaLensTheme.DrawIconButton("LastCopy", FontAwesomeIcon.Copy, btnSize))
             outputActions.CopyFile(outputPath);
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-            ImGui.SetTooltip("Copy saved file to clipboard (CF_HDROP)");
+            ImGui.SetTooltip(Loc.T("footer.tooltip.copy"));
 
         ImGui.SameLine();
         var shareBusy = outputActions.IsExportingShareJpg;
         var shareDisabled = !hasResult || shareBusy || !outputActions.CanExportShareJpg;
         if (shareDisabled && hasResult)
             ImGui.BeginDisabled();
-        if (ImGuiComponents.IconButton("LastShareJpg", shareBusy ? FontAwesomeIcon.Spinner : FontAwesomeIcon.ShareAlt, btnSize))
+        if (BazookaLensTheme.DrawIconButton("LastShareJpg", shareBusy ? FontAwesomeIcon.Spinner : FontAwesomeIcon.ShareAlt, btnSize))
             outputActions.StartShareJpgExport(outputPath);
         if (shareDisabled && hasResult)
             ImGui.EndDisabled();
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-            ImGui.SetTooltip($"Export resized {configuration.ShareJpgMaxEdge}px JPEG and copy image to clipboard");
+            ImGui.SetTooltip(Loc.Tf("footer.tooltip.share", configuration.ShareJpgMaxEdge));
 
         ImGui.SameLine();
-        if (ImGuiComponents.IconButton("LastFolder", FontAwesomeIcon.FolderOpen, btnSize))
+        if (BazookaLensTheme.DrawIconButton("LastFolder", FontAwesomeIcon.FolderOpen, btnSize))
             outputActions.OpenFolderSelectingFile(outputPath);
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-            ImGui.SetTooltip("Open folder and select screenshot in Explorer");
+            ImGui.SetTooltip(Loc.T("footer.tooltip.folder"));
 
         ImGui.EndDisabled();
 
         if (toggleHistoryWindow is not null)
         {
             var historyCount = Math.Max(0, historyCountProvider?.Invoke() ?? 0);
-            var historyLabel = historyCount > 0
-                ? string.Create(CultureInfo.InvariantCulture, $"{historyCount}##LastHistory")
-                : "0##LastHistory";
-            var histIconWidth = BazookaLensTheme.Scaled(18f, uiScale);
-            var histTextWidth = ImGui.CalcTextSize(historyCount.ToString(CultureInfo.InvariantCulture)).X;
-            var estWidth = histIconWidth + histTextWidth + (ImGui.GetStyle().FramePadding.X * 2f);
-            var rightAlignedX = (rightX + rightWidth) - estWidth;
+            var countText = historyCount.ToString(CultureInfo.InvariantCulture);
+            var estWidth = BazookaLensTheme.MeasureIconTextButtonWidth(
+                FontAwesomeIcon.History,
+                countText,
+                uiScale,
+                padXLogical: 8f,
+                gapLogical: 5f);
+            var rightAlignedX = rightEdge - estWidth;
             if (rightAlignedX > ImGui.GetItemRectMax().X + ImGui.GetStyle().ItemSpacing.X)
                 ImGui.SetCursorScreenPos(new Vector2(rightAlignedX, buttonRowY));
             else
                 ImGui.SameLine();
 
-            if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.History, historyLabel))
+            if (BazookaLensTheme.DrawIconTextButton(
+                "LastHistory",
+                FontAwesomeIcon.History,
+                countText,
+                uiScale,
+                size: new Vector2(estWidth, btnHeight),
+                padXLogical: 8f,
+                gapLogical: 5f))
+            {
                 toggleHistoryWindow();
+            }
+
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip($"Open recent captures gallery ({historyCount} / {CaptureHistoryService.MaxEntries})");
+                ImGui.SetTooltip(Loc.Tf("footer.tooltip.history", historyCount, CaptureHistoryService.MaxEntries));
         }
 
         ImGui.EndChild();
@@ -202,12 +214,12 @@ internal static class LastCaptureFooterRenderer
             Vector4 textColor;
             if (pendingCount > 0)
             {
-                badge = $"Saving ({pendingCount})";
+                badge = Loc.Tf("footer.saving", pendingCount);
                 textColor = BazookaLensTheme.InfoText;
             }
             else if (lastError is not null)
             {
-                badge = "Error";
+                badge = Loc.T("common.error");
                 textColor = BazookaLensTheme.ErrorText;
             }
             else if (lastResult is not null && lastResult.OutputWidth > 0 && lastResult.OutputHeight > 0)
@@ -217,7 +229,7 @@ internal static class LastCaptureFooterRenderer
             }
             else
             {
-                badge = "LAST";
+                badge = Loc.T("footer.badge_last");
                 textColor = BazookaLensTheme.MutedText;
             }
 
@@ -241,7 +253,7 @@ internal static class LastCaptureFooterRenderer
             openLoupeForEntry!(Guid.Empty);
 
         if (hovered && canOpenLoupe)
-            ImGui.SetTooltip("Click to inspect latest capture at 100% in Focus Loupe");
+            ImGui.SetTooltip(Loc.T("footer.tooltip.loupe"));
     }
 
     private static (string Text, string Tooltip, Vector4 Color) ResolveStatusLine(
@@ -254,8 +266,8 @@ internal static class LastCaptureFooterRenderer
         if (pendingCount > 0)
         {
             var text = string.IsNullOrWhiteSpace(currentSavingFile)
-                ? $"Saving ({pendingCount})..."
-                : $"Saving ({pendingCount}) \u00B7 {currentSavingFile}";
+                ? Loc.Tf("footer.saving", pendingCount)
+                : Loc.Tf("footer.saving_file", pendingCount, currentSavingFile);
             return (text, text, BazookaLensTheme.InfoText);
         }
 
@@ -287,7 +299,7 @@ internal static class LastCaptureFooterRenderer
             return (status, detail, color);
         }
 
-        return ("No captures yet", "Take a screenshot with Shoot or your configured shortcut.", BazookaLensTheme.MutedText);
+        return (Loc.T("footer.no_captures"), Loc.T("footer.no_captures_tooltip"), BazookaLensTheme.MutedText);
     }
 
     private static string SanitizeSingleLine(string text)

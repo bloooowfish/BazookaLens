@@ -1,6 +1,7 @@
 using System;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
+using Dalamud.Interface;
 using Dalamud.Interface.Utility;
 
 namespace BazookaLens.UI.Theme;
@@ -37,6 +38,8 @@ internal readonly struct SurfaceCardScope
 
     public float InnerWidth { get; }
 
+    public float InnerRight => this.OuterMin.X + this.Padding.X + this.InnerWidth;
+
     public Vector2 Padding { get; }
 
     public Vector4 FillColor { get; }
@@ -52,14 +55,14 @@ internal static class BazookaLensTheme
 {
     public const float PillRounding = 6f;
     public const float HudPillRounding = 8f;
-    public const float CardRounding = 4f;
-    public const float ButtonRounding = 3f;
-    public const float FooterHeight = 58f;
+    public const float CardRounding = 5f;
+    public const float ButtonRounding = 4f;
+    public const float FooterHeight = 60f;
 
-    private const int WindowChromeVarCount = 9;
+    private const int WindowChromeVarCount = 10;
     private const int WindowChromeColorCount = 24;
 
-    // Concept C (Ultra-Compact Pro): Neutral Obsidian & Electric Teal palette.
+    // Concept C (Ultra-Compact Pro): Neutral Obsidian & Electric Teal with clear frame contrast.
     public static readonly Vector4 AccentPrimary = new(0.110f, 0.620f, 0.639f, 1f);      // #1C9EA3
     public static readonly Vector4 AccentHovered = new(0.145f, 0.722f, 0.745f, 1f);      // #25B8BE
     public static readonly Vector4 AccentActive = new(0.082f, 0.502f, 0.522f, 1f);       // #158085
@@ -75,27 +78,27 @@ internal static class BazookaLensTheme
     public static readonly Vector4 ErrorText = new(0.949f, 0.361f, 0.361f, 1f);          // #F25C5C
     public static readonly Vector4 InfoText = new(0.447f, 0.839f, 0.902f, 1f);           // #72D6E6
     public static readonly Vector4 PrimaryText = new(0.949f, 0.965f, 0.980f, 1f);        // #F2F6FA
-    public static readonly Vector4 MutedText = new(0.545f, 0.584f, 0.647f, 0.96f);       // #8B95A5
+    public static readonly Vector4 MutedText = new(0.580f, 0.624f, 0.690f, 0.96f);       // #949FB0
     public static readonly Vector4 SectionTitleText = new(0.494f, 0.839f, 0.851f, 1f);   // #7ED6D9
 
     // Window & surface chrome.
-    public static readonly Vector4 WindowBg = new(0.063f, 0.071f, 0.086f, 0.96f);        // #101216
-    public static readonly Vector4 TitleBg = new(0.043f, 0.051f, 0.063f, 0.98f);         // #0B0D10
-    public static readonly Vector4 TitleBgActive = new(0.055f, 0.067f, 0.086f, 0.98f);   // #0E1116
-    public static readonly Vector4 WindowBorder = new(1f, 1f, 1f, 0.16f);
-    public static readonly Vector4 SeparatorColor = new(1f, 1f, 1f, 0.08f);
+    public static readonly Vector4 WindowBg = new(0.059f, 0.071f, 0.090f, 0.96f);        // #0F1217
+    public static readonly Vector4 TitleBg = new(0.043f, 0.051f, 0.067f, 0.98f);         // #0B0D11
+    public static readonly Vector4 TitleBgActive = new(0.055f, 0.067f, 0.090f, 0.98f);   // #0E1117
+    public static readonly Vector4 WindowBorder = new(1f, 1f, 1f, 0.17f);
+    public static readonly Vector4 SeparatorColor = new(1f, 1f, 1f, 0.10f);
 
-    // Interactive neutral control fills.
-    public static readonly Vector4 ControlFill = new(0.122f, 0.141f, 0.176f, 0.96f);     // #1F242D
-    public static readonly Vector4 ControlHovered = new(0.161f, 0.188f, 0.235f, 1f);     // #29303C
-    public static readonly Vector4 ControlActive = new(0.110f, 0.439f, 0.455f, 1f);
-    public static readonly Vector4 InputFill = new(0.055f, 0.063f, 0.078f, 0.98f);       // #0E1014
-    public static readonly Vector4 InputHovered = new(0.078f, 0.090f, 0.118f, 1f);
-    public static readonly Vector4 InputActive = new(0.094f, 0.114f, 0.149f, 1f);
+    // Interactive neutral control fills (lifted above card surface for clear separation).
+    public static readonly Vector4 ControlFill = new(0.133f, 0.157f, 0.204f, 0.98f);     // #222834
+    public static readonly Vector4 ControlHovered = new(0.173f, 0.204f, 0.267f, 1f);     // #2C3444
+    public static readonly Vector4 ControlActive = new(0.098f, 0.451f, 0.471f, 1f);
+    public static readonly Vector4 InputFill = new(0.106f, 0.125f, 0.165f, 0.98f);       // #1B202A
+    public static readonly Vector4 InputHovered = new(0.137f, 0.161f, 0.216f, 1f);       // #232937
+    public static readonly Vector4 InputActive = new(0.157f, 0.192f, 0.255f, 1f);        // #283141
 
     // Overlay surfaces and pills.
     public static readonly Vector4 PillFill = new(13f / 255f, 15f / 255f, 19f / 255f, 0.94f);
-    public static readonly Vector4 PillBorder = new(1f, 1f, 1f, 0.16f);
+    public static readonly Vector4 PillBorder = new(1f, 1f, 1f, 0.18f);
     public static readonly Vector4 BackdropVeil = new(0f, 0f, 0f, 0.62f);
 
     // Floating toolbar controls.
@@ -120,9 +123,9 @@ internal static class BazookaLensTheme
     public static readonly Vector4 ProgressTrack = new(1f, 1f, 1f, 0.14f);
     public static readonly Vector4 ProgressFill = new(0.145f, 0.780f, 0.808f, 0.92f);
     public static readonly Vector4 PanelFill = new(0.055f, 0.063f, 0.078f, 0.97f);
-    public static readonly Vector4 SurfaceCardFill = new(0.086f, 0.098f, 0.125f, 0.95f);    // #161920
-    public static readonly Vector4 SurfaceCardAltFill = new(0.071f, 0.082f, 0.106f, 0.95f); // #12151B
-    public static readonly Vector4 SurfaceCardBorder = new(1f, 1f, 1f, 0.09f);
+    public static readonly Vector4 SurfaceCardFill = new(0.086f, 0.102f, 0.133f, 0.96f);    // #161A22
+    public static readonly Vector4 SurfaceCardAltFill = new(0.071f, 0.082f, 0.106f, 0.96f); // #12151B
+    public static readonly Vector4 SurfaceCardBorder = new(1f, 1f, 1f, 0.12f);
 
     // ONLY access during ImGui Draw; NEVER call from constructors or unit tests.
     public static float UiScale => MathF.Max(0.5f, ImGuiHelpers.GlobalScale);
@@ -136,12 +139,13 @@ internal static class BazookaLensTheme
         ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, Scaled(CardRounding, uiScale));
         ImGui.PushStyleVar(ImGuiStyleVar.ChildRounding, Scaled(CardRounding, uiScale));
         ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, Scaled(ButtonRounding, uiScale));
+        ImGui.PushStyleVar(ImGuiStyleVar.FrameBorderSize, MathF.Max(1f, uiScale * 0.75f));
         ImGui.PushStyleVar(ImGuiStyleVar.GrabRounding, Scaled(ButtonRounding, uiScale));
         ImGui.PushStyleVar(ImGuiStyleVar.TabRounding, Scaled(ButtonRounding, uiScale));
         ImGui.PushStyleVar(ImGuiStyleVar.PopupRounding, Scaled(5f, uiScale));
         ImGui.PushStyleVar(ImGuiStyleVar.ScrollbarRounding, Scaled(6f, uiScale));
-        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, Scaled(new Vector2(6f, 3.5f), uiScale));
-        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, Scaled(new Vector2(5f, 5f), uiScale));
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, Scaled(new Vector2(7f, 4f), uiScale));
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, Scaled(new Vector2(6f, 6f), uiScale));
 
         ImGui.PushStyleColor(ImGuiCol.WindowBg, WindowBg);
         ImGui.PushStyleColor(ImGuiCol.TitleBg, TitleBg);
@@ -175,6 +179,177 @@ internal static class BazookaLensTheme
         ImGui.PopStyleVar(WindowChromeVarCount);
     }
 
+    public static float MeasureIconTextButtonWidth(
+        FontAwesomeIcon icon,
+        string text,
+        float uiScale,
+        float padXLogical = 10f,
+        float gapLogical = 6f)
+    {
+        var iconString = icon.ToIconString();
+        Vector2 iconSize;
+        ImGui.PushFont(UiBuilder.IconFont);
+        try
+        {
+            iconSize = ImGui.CalcTextSize(iconString);
+        }
+        finally
+        {
+            ImGui.PopFont();
+        }
+
+        var textSize = string.IsNullOrEmpty(text) ? Vector2.Zero : ImGui.CalcTextSize(text);
+        var gap = string.IsNullOrEmpty(text) ? 0f : Scaled(gapLogical, uiScale);
+        var padX = Scaled(padXLogical, uiScale);
+        return MathF.Ceiling((padX * 2f) + iconSize.X + gap + textSize.X);
+    }
+
+    public static bool DrawIconTextButton(
+        string id,
+        FontAwesomeIcon icon,
+        string text,
+        float uiScale,
+        Vector4? fill = null,
+        Vector4? hovered = null,
+        Vector4? active = null,
+        Vector2? size = null,
+        float padXLogical = 10f,
+        float gapLogical = 6f)
+    {
+        var iconString = icon.ToIconString();
+        var iconFont = UiBuilder.IconFont;
+        var textFont = ImGui.GetFont();
+        var textFontSize = ImGui.GetFontSize();
+
+        Vector2 iconSize;
+        float iconFontSize;
+        ImGui.PushFont(iconFont);
+        try
+        {
+            iconSize = ImGui.CalcTextSize(iconString);
+            iconFontSize = ImGui.GetFontSize();
+        }
+        finally
+        {
+            ImGui.PopFont();
+        }
+
+        var textSize = string.IsNullOrEmpty(text) ? Vector2.Zero : ImGui.CalcTextSize(text);
+        var gap = string.IsNullOrEmpty(text) ? 0f : Scaled(gapLogical, uiScale);
+        var padX = Scaled(padXLogical, uiScale);
+
+        var requestedSize = size ?? Vector2.Zero;
+        var buttonWidth = requestedSize.X > 0f
+            ? requestedSize.X
+            : MathF.Ceiling((padX * 2f) + iconSize.X + gap + textSize.X);
+        var buttonHeight = requestedSize.Y > 0f ? requestedSize.Y : ImGui.GetFrameHeight();
+
+        var pushedColors = 0;
+        if (fill.HasValue)
+        {
+            ImGui.PushStyleColor(ImGuiCol.Button, fill.Value);
+            pushedColors++;
+        }
+
+        if (hovered.HasValue)
+        {
+            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, hovered.Value);
+            pushedColors++;
+        }
+
+        if (active.HasValue)
+        {
+            ImGui.PushStyleColor(ImGuiCol.ButtonActive, active.Value);
+            pushedColors++;
+        }
+
+        var clicked = ImGui.Button($"##{id}", new Vector2(buttonWidth, buttonHeight));
+
+        if (pushedColors > 0)
+            ImGui.PopStyleColor(pushedColors);
+
+        var rectMin = ImGui.GetItemRectMin();
+        var rectMax = ImGui.GetItemRectMax();
+        var rectSize = rectMax - rectMin;
+        var contentWidth = iconSize.X + gap + textSize.X;
+        var startX = MathF.Round(rectMin.X + ((rectSize.X - contentWidth) * 0.5f));
+        var fgColor = ImGui.GetColorU32(ImGuiCol.Text);
+        var drawList = ImGui.GetWindowDrawList();
+
+        var iconPos = new Vector2(startX, MathF.Round(rectMin.Y + ((rectSize.Y - iconSize.Y) * 0.5f)));
+        drawList.AddText(iconFont, iconFontSize, iconPos, fgColor, iconString);
+
+        if (!string.IsNullOrEmpty(text))
+        {
+            var textPos = new Vector2(
+                startX + iconSize.X + gap,
+                MathF.Round(rectMin.Y + ((rectSize.Y - textSize.Y) * 0.5f)));
+            drawList.AddText(textFont, textFontSize, textPos, fgColor, text);
+        }
+
+        return clicked;
+    }
+
+    public static bool DrawIconButton(
+        string id,
+        FontAwesomeIcon icon,
+        Vector2 size,
+        bool isActive = false,
+        bool transparent = false)
+    {
+        var pushedColors = 0;
+        var pushedBorder = false;
+
+        if (transparent)
+        {
+            ImGui.PushStyleColor(ImGuiCol.Button, Vector4.Zero);
+            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, ControlHovered);
+            ImGui.PushStyleColor(ImGuiCol.ButtonActive, ControlActive);
+            pushedColors = 3;
+            ImGui.PushStyleVar(ImGuiStyleVar.FrameBorderSize, 0f);
+            pushedBorder = true;
+        }
+        else if (isActive)
+        {
+            ImGui.PushStyleColor(ImGuiCol.Button, AccentPrimary);
+            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, AccentHovered);
+            ImGui.PushStyleColor(ImGuiCol.ButtonActive, AccentActive);
+            pushedColors = 3;
+        }
+
+        var clicked = ImGui.Button($"##{id}", size);
+
+        if (pushedBorder)
+            ImGui.PopStyleVar();
+        if (pushedColors > 0)
+            ImGui.PopStyleColor(pushedColors);
+
+        var iconString = icon.ToIconString();
+        var iconFont = UiBuilder.IconFont;
+        Vector2 iconSize;
+        float iconFontSize;
+        ImGui.PushFont(iconFont);
+        try
+        {
+            iconSize = ImGui.CalcTextSize(iconString);
+            iconFontSize = ImGui.GetFontSize();
+        }
+        finally
+        {
+            ImGui.PopFont();
+        }
+
+        var rectMin = ImGui.GetItemRectMin();
+        var rectMax = ImGui.GetItemRectMax();
+        var rectSize = rectMax - rectMin;
+        var iconPos = new Vector2(
+            MathF.Round(rectMin.X + ((rectSize.X - iconSize.X) * 0.5f)),
+            MathF.Round(rectMin.Y + ((rectSize.Y - iconSize.Y) * 0.5f)));
+        ImGui.GetWindowDrawList().AddText(iconFont, iconFontSize, iconPos, ImGui.GetColorU32(ImGuiCol.Text), iconString);
+
+        return clicked;
+    }
+
     public static void DrawVerticalDivider(float uiScale, float? heightOverride = null)
     {
         var frameHeight = ImGui.GetFrameHeight();
@@ -197,7 +372,7 @@ internal static class BazookaLensTheme
         Vector4? fillColor = null,
         Vector4? borderColor = null)
     {
-        var padding = Scaled(paddingLogical ?? new Vector2(6f, 5f), uiScale);
+        var padding = Scaled(paddingLogical ?? new Vector2(8f, 7f), uiScale);
         var outerMin = ImGui.GetCursorScreenPos();
         var outerWidth = MathF.Max(40f, ImGui.GetContentRegionAvail().X);
         var innerWidth = MathF.Max(20f, outerWidth - (padding.X * 2f));

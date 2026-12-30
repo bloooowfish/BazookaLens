@@ -12,5 +12,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="TerraFX.Interop.Windows" Private="false" />
+    <EmbeddedResource Include="Localization\*.json" LogicalName="BazookaLens.Localization.%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

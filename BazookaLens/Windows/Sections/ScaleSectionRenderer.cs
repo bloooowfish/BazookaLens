@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Numerics;
 using BazookaLens.Capture;
 using BazookaLens.Diagnostics;
+using BazookaLens.Localization;
 using BazookaLens.UI;
 using BazookaLens.UI.State;
 using BazookaLens.UI.Theme;
@@ -13,8 +14,8 @@ namespace BazookaLens.Windows.Sections;
 internal static class ScaleSectionRenderer
 {
     public const int CustomScaleInputLength = 16;
-    private const float LogicalCustomScaleInputWidth = 60f;
-    private const float LogicalTargetEdgeInputWidth = 72f;
+    private const float LogicalCustomScaleInputWidth = 64f;
+    private const float LogicalTargetEdgeInputWidth = 76f;
     private const float LogicalModeButtonWidth = 26f;
 
     public static readonly (string Label, double Scale)[] ScalePresets =
@@ -37,7 +38,7 @@ internal static class ScaleSectionRenderer
         ref bool textInputActive,
         CaptureOutputSummary? summary = null)
     {
-        var card = BazookaLensTheme.BeginSurfaceCard(uiScale, new Vector2(6f, 5f));
+        var card = BazookaLensTheme.BeginSurfaceCard(uiScale, new Vector2(8f, 7f));
 
         var modeButtonWidth = BazookaLensTheme.Scaled(LogicalModeButtonWidth, uiScale);
         var spacingX = ImGui.GetStyle().ItemSpacing.X;
@@ -56,7 +57,7 @@ internal static class ScaleSectionRenderer
                 viewportHeight,
                 maxSafeScale,
                 remainingPresetWidth,
-                card.InnerWidth,
+                card.InnerRight,
                 uiScale,
                 ref textInputActive,
                 summary);
@@ -71,7 +72,7 @@ internal static class ScaleSectionRenderer
                 viewportHeight,
                 maxSafeScale,
                 remainingPresetWidth,
-                card.InnerWidth,
+                card.InnerRight,
                 uiScale,
                 ref textInputActive);
         }
@@ -111,8 +112,8 @@ internal static class ScaleSectionRenderer
         if (ImGui.IsItemHovered())
         {
             ImGui.SetTooltip(isScaleMode
-                ? "Mode: Scale multiplier (click to switch to Target Long Edge px)"
-                : "Mode: Target Long Edge px (click to switch to Scale multiplier)");
+                ? Loc.T("size.mode.scale_tooltip")
+                : Loc.T("size.mode.target_tooltip"));
         }
     }
 
@@ -124,13 +125,13 @@ internal static class ScaleSectionRenderer
         int viewportHeight,
         double maxSafeScale,
         float presetRowWidth,
-        float cardInnerWidth,
+        float cardInnerRight,
         float uiScale,
         ref bool textInputActive)
     {
         var spacingX = ImGui.GetStyle().ItemSpacing.X;
         var presetWidth = MathF.Max(
-            BazookaLensTheme.Scaled(32f, uiScale),
+            BazookaLensTheme.Scaled(34f, uiScale),
             (presetRowWidth - (spacingX * (ScalePresets.Length - 1))) / ScalePresets.Length);
 
         for (var i = 0; i < ScalePresets.Length; i++)
@@ -150,8 +151,7 @@ internal static class ScaleSectionRenderer
                 maxSafeScale);
         }
 
-        // Row 2: compact Custom input on left + right-aligned Max safe scale.
-        var rowStartX = ImGui.GetCursorPosX();
+        // Row 2: compact Custom input on left + screen-aligned Max safe scale inside card padding.
         ImGui.SetNextItemWidth(BazookaLensTheme.Scaled(LogicalCustomScaleInputWidth, uiScale));
         var scaleText = draftState.CustomScaleText;
         var submitted = ImGui.InputText(
@@ -165,6 +165,9 @@ internal static class ScaleSectionRenderer
         var commitDraft = submitted || ImGui.IsItemDeactivatedAfterEdit();
         textInputActive |= ImGui.IsItemActive();
 
+        var rowScreenY = ImGui.GetItemRectMin().Y;
+        var rowHeight = ImGui.GetItemRectSize().Y;
+
         if (edited)
             draftState.ValidateScaleDraft(maxSafeScale, captureUiState);
         else
@@ -173,24 +176,44 @@ internal static class ScaleSectionRenderer
         if (commitDraft)
             draftState.TryCommitScaleDraft(configuration, maxSafeScale, captureUiState);
 
-        ImGui.SameLine();
+        ImGui.SameLine(0f, BazookaLensTheme.Scaled(4f, uiScale));
         ImGui.AlignTextToFramePadding();
         ImGui.TextColored(BazookaLensTheme.MutedText, "x");
 
-        var maxLabel = string.Create(CultureInfo.InvariantCulture, $"Max = {CaptureDraftState.FormatScale(maxSafeScale)}x");
-        var maxLabelWidth = ImGui.CalcTextSize(maxLabel).X;
-        var rightX = rowStartX + cardInnerWidth - maxLabelWidth;
-        if (rightX > ImGui.GetCursorPosX() + spacingX)
-            ImGui.SameLine(rightX);
-        else
-            ImGui.SameLine();
-
-        ImGui.AlignTextToFramePadding();
-        ImGui.TextColored(BazookaLensTheme.MutedText, maxLabel);
-        if (ImGui.IsItemHovered())
+        var maxLabel = Loc.Tf("size.max_scale", CaptureDraftState.FormatScale(maxSafeScale));
+        var maxLabelSize = ImGui.CalcTextSize(maxLabel);
+        var maxScreenX = cardInnerRight - maxLabelSize.X;
+        if (maxScreenX > ImGui.GetItemRectMax().X + spacingX)
         {
-            ImGui.SetTooltip(
-                $"Limited by the {ResizeProbeService.MaxDeviceRouteDimension}px per-axis device cap on {viewportWidth}x{viewportHeight} (global max: {CaptureDraftState.FormatScale(CaptureScalePolicy.MaxScale)}x).");
+            var textY = rowScreenY + ((rowHeight - maxLabelSize.Y) * 0.5f);
+            ImGui.SetCursorScreenPos(new Vector2(maxScreenX, textY));
+            ImGui.TextColored(BazookaLensTheme.MutedText, maxLabel);
+            ImGui.SetCursorScreenPos(new Vector2(ImGui.GetItemRectMin().X, rowScreenY));
+            ImGui.Dummy(new Vector2(maxLabelSize.X, rowHeight));
+            if (ImGui.IsItemHovered())
+            {
+                ImGui.SetTooltip(Loc.Tf(
+                    "size.max_scale_tooltip",
+                    ResizeProbeService.MaxDeviceRouteDimension,
+                    viewportWidth,
+                    viewportHeight,
+                    CaptureDraftState.FormatScale(CaptureScalePolicy.MaxScale)));
+            }
+        }
+        else
+        {
+            ImGui.SameLine();
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextColored(BazookaLensTheme.MutedText, maxLabel);
+            if (ImGui.IsItemHovered())
+            {
+                ImGui.SetTooltip(Loc.Tf(
+                    "size.max_scale_tooltip",
+                    ResizeProbeService.MaxDeviceRouteDimension,
+                    viewportWidth,
+                    viewportHeight,
+                    CaptureDraftState.FormatScale(CaptureScalePolicy.MaxScale)));
+            }
         }
 
         if (draftState.ScaleError is { } scaleError)
@@ -208,7 +231,7 @@ internal static class ScaleSectionRenderer
         int viewportHeight,
         double maxSafeScale,
         float presetRowWidth,
-        float cardInnerWidth,
+        float cardInnerRight,
         float uiScale,
         ref bool textInputActive,
         CaptureOutputSummary? summary)
@@ -236,7 +259,6 @@ internal static class ScaleSectionRenderer
             }
         }
 
-        var rowStartX = ImGui.GetCursorPosX();
         ImGui.SetNextItemWidth(BazookaLensTheme.Scaled(LogicalTargetEdgeInputWidth, uiScale));
         var targetEdge = draftState.TargetLongEdgeDraft;
         var submitted = ImGui.InputInt(
@@ -252,6 +274,9 @@ internal static class ScaleSectionRenderer
         var commit = submitted || ImGui.IsItemDeactivatedAfterEdit();
         textInputActive |= ImGui.IsItemActive();
 
+        var rowScreenY = ImGui.GetItemRectMin().Y;
+        var rowHeight = ImGui.GetItemRectSize().Y;
+
         if (edited)
             draftState.MarkTargetLongEdgeEdited();
 
@@ -266,31 +291,42 @@ internal static class ScaleSectionRenderer
             configuration.TargetLongEdge);
         var effectiveScale = summary?.Scale ?? solved.EffectiveScale;
 
-        ImGui.SameLine();
+        ImGui.SameLine(0f, BazookaLensTheme.Scaled(4f, uiScale));
         ImGui.AlignTextToFramePadding();
         ImGui.TextColored(
             BazookaLensTheme.MutedText,
             string.Create(CultureInfo.InvariantCulture, $"px \u2192 {CaptureDraftState.FormatScale(effectiveScale)}x"));
         if (ImGui.IsItemHovered())
         {
-            ImGui.SetTooltip(
-                $"Range: {TargetResolutionSolver.MinTargetLongEdge}..{TargetResolutionSolver.MaxTargetLongEdge}px. Solved from active {(configuration.RegionEnabled ? "region" : "viewport")} long edge ({solved.SourceLongEdge}px).");
+            var sourceLabel = configuration.RegionEnabled ? Loc.T("size.source.region") : Loc.T("size.source.viewport");
+            ImGui.SetTooltip(Loc.Tf(
+                "size.target_range_tooltip",
+                TargetResolutionSolver.MinTargetLongEdge,
+                TargetResolutionSolver.MaxTargetLongEdge,
+                sourceLabel,
+                solved.SourceLongEdge));
         }
 
-        var maxLabel = string.Create(CultureInfo.InvariantCulture, $"Max = {CaptureDraftState.FormatScale(maxSafeScale)}x");
-        var maxLabelWidth = ImGui.CalcTextSize(maxLabel).X;
-        var rightX = rowStartX + cardInnerWidth - maxLabelWidth;
-        if (rightX > ImGui.GetCursorPosX() + spacingX)
-            ImGui.SameLine(rightX);
-        else
-            ImGui.SameLine();
-
-        ImGui.AlignTextToFramePadding();
-        ImGui.TextColored(BazookaLensTheme.MutedText, maxLabel);
-        if (ImGui.IsItemHovered())
+        var maxLabel = Loc.Tf("size.max_scale", CaptureDraftState.FormatScale(maxSafeScale));
+        var maxLabelSize = ImGui.CalcTextSize(maxLabel);
+        var maxScreenX = cardInnerRight - maxLabelSize.X;
+        if (maxScreenX > ImGui.GetItemRectMax().X + spacingX)
         {
-            ImGui.SetTooltip(
-                $"Limited by the {ResizeProbeService.MaxDeviceRouteDimension}px per-axis device cap on {viewportWidth}x{viewportHeight}.");
+            var textY = rowScreenY + ((rowHeight - maxLabelSize.Y) * 0.5f);
+            ImGui.SetCursorScreenPos(new Vector2(maxScreenX, textY));
+            ImGui.TextColored(BazookaLensTheme.MutedText, maxLabel);
+            ImGui.SetCursorScreenPos(new Vector2(ImGui.GetItemRectMin().X, rowScreenY));
+            ImGui.Dummy(new Vector2(maxLabelSize.X, rowHeight));
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip(Loc.Tf("size.target_max_tooltip", ResizeProbeService.MaxDeviceRouteDimension, viewportWidth, viewportHeight));
+        }
+        else
+        {
+            ImGui.SameLine();
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextColored(BazookaLensTheme.MutedText, maxLabel);
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip(Loc.Tf("size.target_max_tooltip", ResizeProbeService.MaxDeviceRouteDimension, viewportWidth, viewportHeight));
         }
 
         var capNotice = summary?.TargetCapNotice ?? solved.CapNotice;
@@ -352,8 +388,12 @@ internal static class ScaleSectionRenderer
 
         if (isDisabled && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
         {
-            ImGui.SetTooltip(
-                $"Exceeds {ResizeProbeService.MaxDeviceRouteDimension}px limit on {viewportWidth}x{viewportHeight}. Max: {CaptureDraftState.FormatScale(maxSafeScale)}x");
+            ImGui.SetTooltip(Loc.Tf(
+                "size.preset_disabled_tooltip",
+                ResizeProbeService.MaxDeviceRouteDimension,
+                viewportWidth,
+                viewportHeight,
+                CaptureDraftState.FormatScale(maxSafeScale)));
         }
 
         if (clicked)

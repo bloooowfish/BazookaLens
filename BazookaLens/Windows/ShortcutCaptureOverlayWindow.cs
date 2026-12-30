@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
+using BazookaLens.Localization;
 using BazookaLens.UI;
 using BazookaLens.UI.Theme;
 using Dalamud.Bindings.ImGui;
@@ -111,18 +112,18 @@ internal sealed class ShortcutCaptureOverlayWindow : Window, IDisposable
         ImGui.SetCursorScreenPos(panelPos + panelPadding);
         ImGui.BeginGroup();
         ImGui.PushTextWrapPos(panelPos.X + panelSize.X - panelPadding.X);
-        ImGui.TextUnformatted("Press a new shortcut");
-        ImGui.TextColored(BazookaLensTheme.MutedText, "Ctrl / Shift / Alt + key (max 2 modifiers), or F1-F24 alone.");
-        ImGui.TextColored(BazookaLensTheme.MutedText, "Esc cancels \u00B7 Backspace / Delete clears.");
+        ImGui.TextUnformatted(Loc.T("shortcut_overlay.title"));
+        ImGui.TextColored(BazookaLensTheme.MutedText, Loc.T("shortcut_overlay.hint_keys"));
+        ImGui.TextColored(BazookaLensTheme.MutedText, Loc.T("shortcut_overlay.hint_actions"));
         ImGui.Spacing();
-        ImGui.TextUnformatted($"Saved: {KeyboardShortcut.Format(this.configuration.Shortcut)}");
-        ImGui.TextUnformatted($"Listening: {this.FormatListeningText()}");
+        ImGui.TextUnformatted(Loc.Tf("shortcut_overlay.saved", KeyboardShortcut.Format(this.configuration.Shortcut)));
+        ImGui.TextUnformatted(Loc.Tf("shortcut_overlay.listening", this.FormatListeningText()));
         if (this.error is not null)
             ImGui.TextColored(BazookaLensTheme.ErrorText, this.error);
 
         ImGui.PopTextWrapPos();
         ImGui.Spacing();
-        if (ImGui.Button("Cancel##ShortcutCapture"))
+        if (ImGui.Button($"{Loc.T("common.cancel")}##ShortcutCapture"))
             this.CloseRecording(clearShortcut: false);
         ImGui.EndGroup();
 
@@ -186,7 +187,7 @@ internal sealed class ShortcutCaptureOverlayWindow : Window, IDisposable
     private string FormatListeningText()
     {
         if (this.captureState.PendingKeys.Count == 0)
-            return "Waiting for key...";
+            return Loc.T("shortcut_overlay.waiting");
 
         var pending = string.Join("+", this.captureState.PendingKeys.Select(KeyboardShortcut.FormatKey));
         return $"{pending} + ...";

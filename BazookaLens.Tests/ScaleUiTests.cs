@@ -57,7 +57,7 @@ public sealed class ScaleUiTests
     {
         var source = ReadScaleSectionSource();
 
-        Assert.Contains("Max = {CaptureDraftState.FormatScale(maxSafeScale)}x", source, StringComparison.Ordinal);
+        Assert.Contains("size.max_scale", source, StringComparison.Ordinal);
         Assert.Contains("CaptureScalePolicy.MaxScale", source, StringComparison.Ordinal);
     }
 
@@ -128,7 +128,7 @@ public sealed class ScaleUiTests
         Assert.Contains("countdownController", mainSource, StringComparison.Ordinal);
 
         var miniSource = ReadRepoFile("BazookaLens", "Windows", "MiniViewfinderWindow.cs");
-        Assert.Contains("Cancel##MiniCountdownCancel", miniSource, StringComparison.Ordinal);
+        Assert.Contains("##MiniCountdownCancel", miniSource, StringComparison.Ordinal);
         Assert.Contains("MiniBarDisplayMode.Countdown", miniSource, StringComparison.Ordinal);
         Assert.Contains("##MiniProfileCombo", miniSource, StringComparison.Ordinal);
         Assert.Contains("thumbnailProvider", miniSource, StringComparison.Ordinal);

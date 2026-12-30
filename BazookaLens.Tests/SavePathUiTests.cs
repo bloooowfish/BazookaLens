@@ -33,26 +33,27 @@ public sealed class SavePathUiTests
         var settingsSectionsSource = ReadSettingsSectionSource();
 
         Assert.Contains("ImGui.BeginTabBar(\"##SettingsTabs\")", settingsSectionsSource, StringComparison.Ordinal);
-        Assert.Contains("Output##SettingsTabOutput", settingsSectionsSource, StringComparison.Ordinal);
-        Assert.Contains("Capture & Guides##SettingsTabCapture", settingsSectionsSource, StringComparison.Ordinal);
-        Assert.Contains("Feedback & Bar##SettingsTabFeedback", settingsSectionsSource, StringComparison.Ordinal);
-        Assert.Contains("Diagnostics##SettingsTabDiagnostics", settingsSectionsSource, StringComparison.Ordinal);
+        Assert.Contains("###SettingsTabOutput", settingsSectionsSource, StringComparison.Ordinal);
+        Assert.Contains("###SettingsTabCapture", settingsSectionsSource, StringComparison.Ordinal);
+        Assert.Contains("###SettingsTabFeedback", settingsSectionsSource, StringComparison.Ordinal);
+        Assert.Contains("###SettingsTabDiagnostics", settingsSectionsSource, StringComparison.Ordinal);
+        Assert.Contains("##SettingsLanguage", settingsSectionsSource, StringComparison.Ordinal);
         Assert.Contains("FileDialogManager", settingsWindowSource, StringComparison.Ordinal);
         Assert.Contains("OpenFolderDialog", settingsWindowSource, StringComparison.Ordinal);
         Assert.Contains("FontAwesomeIcon.FolderOpen", settingsSectionsSource, StringComparison.Ordinal);
-        Assert.Contains("Use Default##SavePath", settingsSectionsSource, StringComparison.Ordinal);
-        Assert.Contains("Revert##SavePath", settingsSectionsSource, StringComparison.Ordinal);
+        Assert.Contains("settings.save_folder.use_default", settingsSectionsSource, StringComparison.Ordinal);
+        Assert.Contains("settings.save_folder.revert", settingsSectionsSource, StringComparison.Ordinal);
         Assert.Contains("if (draftState.SavePathError is not null)", settingsSectionsSource, StringComparison.Ordinal);
         Assert.True(
             settingsSectionsSource.IndexOf("DrawSavePathControls(", StringComparison.Ordinal) <
             settingsSectionsSource.IndexOf("DrawFormatControls(", StringComparison.Ordinal));
-        Assert.Contains("Image Format##SettingsFormat", settingsSectionsSource, StringComparison.Ordinal);
-        Assert.Contains("Keep game UI##SettingsKeepGameUi", settingsSectionsSource, StringComparison.Ordinal);
-        Assert.Contains("other open Dalamud plugin windows", settingsSectionsSource, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("Additional wait frames##SettingsExtraWait", settingsSectionsSource, StringComparison.Ordinal);
-        Assert.Contains("Last focus:", settingsSectionsSource, StringComparison.Ordinal);
-        Assert.Contains("Toast position##SettingsToastPosition", settingsSectionsSource, StringComparison.Ordinal);
-        Assert.Contains("Auto-open Mini Bar when entering GPose", settingsSectionsSource, StringComparison.Ordinal);
+        Assert.Contains("settings.format.label", settingsSectionsSource, StringComparison.Ordinal);
+        Assert.Contains("settings.behavior.keep_ui", settingsSectionsSource, StringComparison.Ordinal);
+        Assert.Contains("settings.behavior.keep_ui_note", settingsSectionsSource, StringComparison.Ordinal);
+        Assert.Contains("settings.diag.extra_wait_label", settingsSectionsSource, StringComparison.Ordinal);
+        Assert.Contains("settings.diag.key_focus", settingsSectionsSource, StringComparison.Ordinal);
+        Assert.Contains("settings.feedback.toast_pos", settingsSectionsSource, StringComparison.Ordinal);
+        Assert.Contains("settings.minibar.auto_open", settingsSectionsSource, StringComparison.Ordinal);
     }
 
     private static string ReadMainWindowSource() => ReadRepoFile("BazookaLens", "Windows", "BazookaLensWindow.cs");

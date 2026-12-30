@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using BazookaLens.Capture;
 using BazookaLens.Diagnostics;
+using BazookaLens.Localization;
 using BazookaLens.UI;
 using Dalamud.Configuration;
 
@@ -29,6 +30,8 @@ internal sealed class Configuration : IPluginConfiguration
     public const float DefaultPreviewVeilOpacity = 0.30f;
 
     public int Version { get; set; } = CurrentVersion;
+
+    public UiLanguage Language { get; set; } = UiLanguage.Auto;
 
     public CaptureSizeMode SizeMode { get; set; } = CaptureSizeMode.Scale;
 
@@ -134,6 +137,9 @@ internal sealed class Configuration : IPluginConfiguration
 
     private void SanitizeFields()
     {
+        if (!Enum.IsDefined(this.Language))
+            this.Language = UiLanguage.Auto;
+
         if (!Enum.IsDefined(this.SizeMode))
             this.SizeMode = CaptureSizeMode.Scale;
 

@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using BazookaLens.Capture;
 using BazookaLens.Commands;
 using BazookaLens.Diagnostics;
+using BazookaLens.Localization;
 using BazookaLens.UI;
 using BazookaLens.UI.Actions;
 using BazookaLens.UI.State;
@@ -118,6 +119,11 @@ public sealed class Plugin : IDalamudPlugin
 
         this.configuration = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
         this.configuration.MigrateAndSanitize();
+        Loc.Apply(
+            this.configuration.Language,
+            PluginInterface.UiLanguage,
+            ClientState.ClientLanguage.ToString());
+        PluginInterface.LanguageChanged += this.OnDalamudLanguageChanged;
 
         Log.Information(
             "Bazooka Lens initializing: Version={Version}, ConfigDirectory={ConfigDirectory}, Assembly={Assembly}",
@@ -235,7 +241,8 @@ public sealed class Plugin : IDalamudPlugin
             refreshReShadeAsync: this.RefreshReShadeDiagnosticsAsync,
             restoreDisplayAsync: this.RestoreDisplayFromUiAsync,
             restoreUiAsync: this.RestoreUiFromUiAsync,
-            buildDiagnosticReport: this.BuildDiagnosticReport);
+            buildDiagnosticReport: this.BuildDiagnosticReport,
+            onLanguageChanged: this.ApplyConfiguredLanguage);
         this.miniViewfinderWindow = new MiniViewfinderWindow(
             this.configuration,
             this.ownUiSuppressionController,
@@ -465,6 +472,19 @@ public sealed class Plugin : IDalamudPlugin
             ChatGui.Print($"Bazooka Lens: {output.Message}");
             Log.Information("Profile command capture saved: Profile={Profile}, Path={Path}", profileName, output.OutputPath);
         }
+    }
+
+    private void ApplyConfiguredLanguage(UiLanguage language)
+    {
+        Loc.Apply(language, PluginInterface.UiLanguage, ClientState.ClientLanguage.ToString());
+    }
+
+    private void OnDalamudLanguageChanged(string langCode)
+    {
+        if (this.configuration.Language != UiLanguage.Auto)
+            return;
+
+        Loc.Apply(UiLanguage.Auto, langCode, ClientState.ClientLanguage.ToString());
     }
 
     private void SwitchFromMainToMini()
@@ -789,6 +809,7 @@ public sealed class Plugin : IDalamudPlugin
         this.unloadCts.Cancel();
 
         Framework.Update -= this.OnFrameworkUpdate;
+        PluginInterface.LanguageChanged -= this.OnDalamudLanguageChanged;
         PluginInterface.UiBuilder.Draw -= this.windowSystem.Draw;
         PluginInterface.UiBuilder.OpenMainUi -= this.ToggleMainUi;
         PluginInterface.UiBuilder.OpenConfigUi -= this.ToggleSettingsUi;
