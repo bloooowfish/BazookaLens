@@ -1,3 +1,8 @@
+using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+
 using BazookaLens.UI;
 
 namespace BazookaLens.Capture;
@@ -6,13 +11,21 @@ internal sealed class CaptureRequestService
 {
     private readonly object cancelGate = new();
     private readonly CaptureSettingsProvider settingsProvider;
-    private readonly Func<CaptureOptions, CancellationToken, CancellationToken, Task<CaptureResult>> captureAsync;
+    private readonly Func<CaptureOptions, CaptureImageFormat?, CancellationToken, CancellationToken, Task<CaptureResult>> captureAsync;
     private readonly OwnUiSuppressionController ownUiSuppressionController;
     private readonly CaptureUiState captureUiState;
     private readonly Action closeRegionEditorForCapture;
+    private readonly Action closeLoupeForCapture;
     private readonly CaptureProgressState? progressState;
     private readonly Func<IDisposable> enterFeedbackVisibilityScope;
     private readonly Func<bool>? isSaveQueueFull;
+    private readonly CountdownController? countdownController;
+    private readonly Func<int>? countdownSecondsProvider;
+    private readonly Func<(int Width, int Height)>? viewportSizeProvider;
+    private readonly Func<string?>? zoneNameProvider;
+    private readonly Func<string?>? presetNameProvider;
+    private readonly Func<bool>? embedMetadataProvider;
+    private readonly CaptureHistoryService? historyService;
     private CancellationTokenSource? activeUserCancelCts;
 
     public CaptureRequestService(
@@ -23,16 +36,33 @@ internal sealed class CaptureRequestService
         Action? closeRegionEditorForCapture = null,
         CaptureProgressState? progressState = null,
         Func<IDisposable>? enterFeedbackVisibilityScope = null,
-        Func<bool>? isSaveQueueFull = null)
+        Func<bool>? isSaveQueueFull = null,
+        Action? closeLoupeForCapture = null,
+        CountdownController? countdownController = null,
+        Func<int>? countdownSecondsProvider = null,
+        Func<(int Width, int Height)>? viewportSizeProvider = null,
+        Func<string?>? zoneNameProvider = null,
+        Func<string?>? presetNameProvider = null,
+        Func<bool>? embedMetadataProvider = null,
+        CaptureHistoryService? historyService = null)
         : this(
             settingsProvider,
-            (options, userCancelToken, unloadToken) => captureCoordinator.CaptureAsync(options, userCancelToken, unloadToken),
+            (options, formatOverride, userCancelToken, unloadToken) =>
+                captureCoordinator.CaptureAsync(options, userCancelToken, unloadToken, formatOverride),
             ownUiSuppressionController,
             captureUiState,
             closeRegionEditorForCapture,
             progressState,
             enterFeedbackVisibilityScope,
-            isSaveQueueFull)
+            isSaveQueueFull,
+            closeLoupeForCapture,
+            countdownController,
+            countdownSecondsProvider,
+            viewportSizeProvider,
+            zoneNameProvider,
+            presetNameProvider,
+            embedMetadataProvider,
+            historyService)
     {
     }
 
@@ -44,10 +74,18 @@ internal sealed class CaptureRequestService
         Action? closeRegionEditorForCapture = null,
         CaptureProgressState? progressState = null,
         Func<IDisposable>? enterFeedbackVisibilityScope = null,
-        Func<bool>? isSaveQueueFull = null)
+        Func<bool>? isSaveQueueFull = null,
+        Action? closeLoupeForCapture = null,
+        CountdownController? countdownController = null,
+        Func<int>? countdownSecondsProvider = null,
+        Func<(int Width, int Height)>? viewportSizeProvider = null,
+        Func<string?>? zoneNameProvider = null,
+        Func<string?>? presetNameProvider = null,
+        Func<bool>? embedMetadataProvider = null,
+        CaptureHistoryService? historyService = null)
         : this(
             settingsProvider,
-            async (options, userCancelToken, unloadToken) =>
+            async (options, _, userCancelToken, unloadToken) =>
             {
                 using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(userCancelToken, unloadToken);
                 return await captureAsync(options, linkedCts.Token).ConfigureAwait(false);
@@ -57,7 +95,15 @@ internal sealed class CaptureRequestService
             closeRegionEditorForCapture,
             progressState,
             enterFeedbackVisibilityScope,
-            isSaveQueueFull)
+            isSaveQueueFull,
+            closeLoupeForCapture,
+            countdownController,
+            countdownSecondsProvider,
+            viewportSizeProvider,
+            zoneNameProvider,
+            presetNameProvider,
+            embedMetadataProvider,
+            historyService)
     {
     }
 
@@ -69,16 +115,69 @@ internal sealed class CaptureRequestService
         Action? closeRegionEditorForCapture = null,
         CaptureProgressState? progressState = null,
         Func<IDisposable>? enterFeedbackVisibilityScope = null,
-        Func<bool>? isSaveQueueFull = null)
+        Func<bool>? isSaveQueueFull = null,
+        Action? closeLoupeForCapture = null,
+        CountdownController? countdownController = null,
+        Func<int>? countdownSecondsProvider = null,
+        Func<(int Width, int Height)>? viewportSizeProvider = null,
+        Func<string?>? zoneNameProvider = null,
+        Func<string?>? presetNameProvider = null,
+        Func<bool>? embedMetadataProvider = null,
+        CaptureHistoryService? historyService = null)
+        : this(
+            settingsProvider,
+            (options, _, userCancelToken, unloadToken) => captureAsync(options, userCancelToken, unloadToken),
+            ownUiSuppressionController,
+            captureUiState,
+            closeRegionEditorForCapture,
+            progressState,
+            enterFeedbackVisibilityScope,
+            isSaveQueueFull,
+            closeLoupeForCapture,
+            countdownController,
+            countdownSecondsProvider,
+            viewportSizeProvider,
+            zoneNameProvider,
+            presetNameProvider,
+            embedMetadataProvider,
+            historyService)
+    {
+    }
+
+    internal CaptureRequestService(
+        CaptureSettingsProvider settingsProvider,
+        Func<CaptureOptions, CaptureImageFormat?, CancellationToken, CancellationToken, Task<CaptureResult>> captureAsync,
+        OwnUiSuppressionController ownUiSuppressionController,
+        CaptureUiState captureUiState,
+        Action? closeRegionEditorForCapture = null,
+        CaptureProgressState? progressState = null,
+        Func<IDisposable>? enterFeedbackVisibilityScope = null,
+        Func<bool>? isSaveQueueFull = null,
+        Action? closeLoupeForCapture = null,
+        CountdownController? countdownController = null,
+        Func<int>? countdownSecondsProvider = null,
+        Func<(int Width, int Height)>? viewportSizeProvider = null,
+        Func<string?>? zoneNameProvider = null,
+        Func<string?>? presetNameProvider = null,
+        Func<bool>? embedMetadataProvider = null,
+        CaptureHistoryService? historyService = null)
     {
         this.settingsProvider = settingsProvider;
         this.captureAsync = captureAsync;
         this.ownUiSuppressionController = ownUiSuppressionController;
         this.captureUiState = captureUiState;
         this.closeRegionEditorForCapture = closeRegionEditorForCapture ?? (() => { });
+        this.closeLoupeForCapture = closeLoupeForCapture ?? (() => { });
         this.progressState = progressState;
         this.enterFeedbackVisibilityScope = enterFeedbackVisibilityScope ?? (() => NoOpDisposable.Instance);
         this.isSaveQueueFull = isSaveQueueFull;
+        this.countdownController = countdownController;
+        this.countdownSecondsProvider = countdownSecondsProvider;
+        this.viewportSizeProvider = viewportSizeProvider;
+        this.zoneNameProvider = zoneNameProvider;
+        this.presetNameProvider = presetNameProvider;
+        this.embedMetadataProvider = embedMetadataProvider;
+        this.historyService = historyService;
     }
 
     public bool TryCancelCurrentCapture()
@@ -87,25 +186,53 @@ internal sealed class CaptureRequestService
         lock (this.cancelGate)
             cts = this.activeUserCancelCts;
 
+        var countdownWasActive = this.countdownController?.IsActive == true;
+        if (countdownWasActive)
+            this.countdownController!.Cancel();
+
         if (cts is null)
-            return false;
+            return countdownWasActive;
 
         try
         {
             if (cts.IsCancellationRequested)
-                return false;
+                return countdownWasActive;
 
             cts.Cancel();
             return true;
         }
         catch (ObjectDisposedException)
         {
-            return false;
+            return countdownWasActive;
         }
     }
 
-    public async Task<CaptureResult> CaptureFromConfiguredSettingsAsync(
+    public Task<CaptureResult> CaptureFromConfiguredSettingsAsync(
         double? scaleOverride,
+        bool requireInteractiveAvailability,
+        CancellationToken cancellationToken)
+    {
+        return this.CaptureInternalAsync(scaleOverride, profileOverride: null, requireInteractiveAvailability, cancellationToken);
+    }
+
+    public Task<CaptureResult> CaptureFromProfileAsync(
+        string profileName,
+        double? scaleOverride,
+        bool requireInteractiveAvailability,
+        CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(profileName);
+
+        var profile = this.settingsProvider.FindProfileByName(profileName);
+        if (profile is null)
+            throw new InvalidOperationException($"Profile '@{profileName.TrimStart('@')}' was not found.");
+
+        return this.CaptureInternalAsync(scaleOverride, profile, requireInteractiveAvailability, cancellationToken);
+    }
+
+    private async Task<CaptureResult> CaptureInternalAsync(
+        double? scaleOverride,
+        CaptureProfile? profileOverride,
         bool requireInteractiveAvailability,
         CancellationToken cancellationToken)
     {
@@ -125,28 +252,67 @@ internal sealed class CaptureRequestService
         }
 
         using var captureScope = this.captureUiState.BeginCapture();
-        this.closeRegionEditorForCapture();
-        var options = this.settingsProvider.CreateShootOptions(scaleOverride);
-
         using var userCancelCts = new CancellationTokenSource();
         lock (this.cancelGate)
             this.activeUserCancelCts = userCancelCts;
 
         try
         {
+            var countdownSeconds = this.countdownSecondsProvider?.Invoke() ?? 0;
+            if (countdownSeconds > 0 && this.countdownController is not null)
+            {
+                var completedCountdown = await this.countdownController
+                    .RunAsync(countdownSeconds, userCancelCts.Token, cancellationToken)
+                    .ConfigureAwait(false);
+                if (!completedCountdown)
+                {
+                    this.captureUiState.RecordCanceled("Countdown canceled.");
+                    this.progressState?.ShowToast(
+                        CaptureToastKind.Info,
+                        "Capture canceled",
+                        "Countdown canceled.");
+                    throw new CaptureUserCanceledException(null);
+                }
+            }
+
+            // Close Loupe synchronously BEFORE capture to release full-res VRAM, then close region editor.
+            this.closeLoupeForCapture();
+            this.closeRegionEditorForCapture();
+
+            var options = this.BuildCaptureOptions(scaleOverride, profileOverride, out var formatOverride);
+
             using (this.ownUiSuppressionController.Suppress())
             using (this.enterFeedbackVisibilityScope())
             {
                 try
                 {
-                    var result = await this.captureAsync(options, userCancelCts.Token, cancellationToken).ConfigureAwait(false);
+                    var result = await this.captureAsync(options, formatOverride, userCancelCts.Token, cancellationToken).ConfigureAwait(false);
                     if (!result.QueuedForSave)
                     {
                         this.captureUiState.RecordSuccess(result);
+                        Guid? historyEntryId = null;
+                        if (this.historyService is not null && !string.IsNullOrWhiteSpace(result.OutputPath))
+                        {
+                            var fileSize = TryGetFileSize(result.OutputPath);
+                            var format = formatOverride ?? this.settingsProvider.ResolveImageFormat(profileOverride);
+                            var entry = this.historyService.RecordCapture(
+                                result.OutputPath,
+                                result.OutputWidth,
+                                result.OutputHeight,
+                                format,
+                                fileSize,
+                                rawFilePath: null,
+                                presetName: options.PresetName,
+                                capturedAtUtc: DateTimeOffset.UtcNow,
+                                thumbnail: null);
+                            historyEntryId = entry.Id;
+                        }
+
                         this.progressState?.ShowToast(
                             result.Recovery.HasWarnings ? CaptureToastKind.Warning : CaptureToastKind.Success,
                             result.Recovery.HasWarnings ? "Saved with recovery warning" : BuildSuccessToastTitle(result),
-                            result.Message);
+                            result.Message,
+                            historyEntryId: historyEntryId);
                     }
 
                     return result;
@@ -181,6 +347,89 @@ internal sealed class CaptureRequestService
                 if (ReferenceEquals(this.activeUserCancelCts, userCancelCts))
                     this.activeUserCancelCts = null;
             }
+        }
+    }
+
+    private CaptureOptions BuildCaptureOptions(
+        double? scaleOverride,
+        CaptureProfile? profileOverride,
+        out CaptureImageFormat? formatOverride)
+    {
+        formatOverride = profileOverride?.ImageFormat;
+        var zoneName = this.zoneNameProvider?.Invoke();
+        var presetName = this.presetNameProvider?.Invoke();
+
+        CaptureOptions options;
+        int sourceWidth = 0;
+        int sourceHeight = 0;
+        if (this.viewportSizeProvider is not null)
+        {
+            var (vw, vh) = this.viewportSizeProvider();
+            sourceWidth = Math.Max(1, vw);
+            sourceHeight = Math.Max(1, vh);
+            options = this.settingsProvider.CreateShootOptions(
+                sourceWidth,
+                sourceHeight,
+                scaleOverride,
+                profileOverride,
+                zoneName,
+                presetName);
+        }
+        else if (profileOverride is not null)
+        {
+            options = this.settingsProvider.CreateShootOptions(
+                1920,
+                1080,
+                scaleOverride,
+                profileOverride,
+                zoneName,
+                presetName);
+        }
+        else
+        {
+            options = this.settingsProvider.CreateShootOptions(scaleOverride) with
+            {
+                ZoneName = zoneName,
+                PresetName = presetName,
+            };
+        }
+
+        if (this.embedMetadataProvider?.Invoke() == true)
+        {
+            var outputWidth = options.Region is { } r
+                ? (int)Math.Round(r.Width * options.Scale, MidpointRounding.AwayFromZero)
+                : (int)Math.Round(sourceWidth * options.Scale, MidpointRounding.AwayFromZero);
+            var outputHeight = options.Region is { } r2
+                ? (int)Math.Round(r2.Height * options.Scale, MidpointRounding.AwayFromZero)
+                : (int)Math.Round(sourceHeight * options.Scale, MidpointRounding.AwayFromZero);
+
+            options = options with
+            {
+                Metadata = new CaptureMetadataPayload(
+                    Scale: options.Scale,
+                    SourceWidth: sourceWidth,
+                    SourceHeight: sourceHeight,
+                    OutputWidth: outputWidth,
+                    OutputHeight: outputHeight,
+                    PresetName: presetName,
+                    ZoneName: zoneName,
+                    CaptureSource: "Pending",
+                    CapturedAtUtc: DateTimeOffset.UtcNow),
+            };
+        }
+
+        return options;
+    }
+
+    private static long TryGetFileSize(string path)
+    {
+        try
+        {
+            return File.Exists(path) ? new FileInfo(path).Length : 0L;
+        }
+        catch
+        {
+            return 0L;
         }
     }
 

@@ -1,0 +1,564 @@
+using System;
+using System.Globalization;
+using System.IO;
+using System.Numerics;
+using System.Threading;
+using System.Threading.Tasks;
+
+using BazookaLens.Capture;
+using BazookaLens.UI;
+using BazookaLens.UI.Actions;
+using BazookaLens.UI.Theme;
+using Dalamud.Bindings.ImGui;
+using Dalamud.Interface.Textures;
+using Dalamud.Interface.Textures.TextureWraps;
+using Dalamud.Interface.Windowing;
+
+namespace BazookaLens.Windows;
+
+internal enum LoupeZoomMode
+{
+    Fit,
+    Actual100,
+    Zoom200,
+}
+
+internal static class CaptureLoupeMath
+{
+    public static Vector2 ComputeDisplaySize(
+        LoupeZoomMode zoomMode,
+        Vector2 canvasSize,
+        int imageWidth,
+        int imageHeight)
+    {
+        if (canvasSize.X <= 0f || canvasSize.Y <= 0f || imageWidth <= 0 || imageHeight <= 0)
+            return Vector2.Zero;
+
+        return zoomMode switch
+        {
+            LoupeZoomMode.Actual100 => new Vector2(imageWidth, imageHeight),
+            LoupeZoomMode.Zoom200 => new Vector2(imageWidth * 2f, imageHeight * 2f),
+            _ => ComputeFitSize(canvasSize, imageWidth, imageHeight),
+        };
+    }
+
+    public static Vector2 ClampPanOffset(Vector2 panOffset, Vector2 canvasSize, Vector2 displaySize)
+    {
+        var maxPanX = MathF.Max(0f, (displaySize.X - canvasSize.X) * 0.5f);
+        var maxPanY = MathF.Max(0f, (displaySize.Y - canvasSize.Y) * 0.5f);
+        return new Vector2(
+            Math.Clamp(panOffset.X, -maxPanX, maxPanX),
+            Math.Clamp(panOffset.Y, -maxPanY, maxPanY));
+    }
+
+    public static Vector2 ComputeImageTopLeft(
+        Vector2 canvasPos,
+        Vector2 canvasSize,
+        Vector2 displaySize,
+        Vector2 clampedPanOffset)
+    {
+        return canvasPos + ((canvasSize - displaySize) * 0.5f) + clampedPanOffset;
+    }
+
+    private static Vector2 ComputeFitSize(Vector2 canvasSize, int imageWidth, int imageHeight)
+    {
+        var scale = MathF.Min(canvasSize.X / imageWidth, canvasSize.Y / imageHeight);
+        return new Vector2(MathF.Max(1f, imageWidth * scale), MathF.Max(1f, imageHeight * scale));
+    }
+}
+
+internal sealed class CaptureLoupeWindow : Window, IDisposable
+{
+    private static readonly Vector2 InitialWindowSize = new(960f, 640f);
+    private static readonly Vector2 MinWindowSize = new(480f, 360f);
+    private static readonly Vector2 MaxWindowSize = new(3840f, 2160f);
+
+    private readonly object loadLock = new();
+    private readonly Configuration configuration;
+    private readonly OwnUiSuppressionController ownUiSuppressionController;
+    private readonly CaptureHistoryService historyService;
+    private readonly CaptureOutputActions outputActions;
+    private readonly Func<string, CancellationToken, Task<IDalamudTextureWrap>> imageLoader;
+
+    private long loadGeneration;
+    private CancellationTokenSource? activeLoadCts;
+    private IDalamudTextureWrap? loadedTexture;
+    private bool isLoading;
+    private string? loadError;
+    private Guid? activeEntryId;
+    private string? activeImagePath;
+    private bool viewingRaw;
+    private LoupeZoomMode zoomMode = LoupeZoomMode.Actual100;
+    private Vector2 panOffset = Vector2.Zero;
+    private bool isDraggingCanvas;
+    private Vector2 lastDragMousePos;
+    private bool disposed;
+
+    public CaptureLoupeWindow(
+        Configuration configuration,
+        OwnUiSuppressionController ownUiSuppressionController,
+        CaptureHistoryService historyService,
+        CaptureOutputActions outputActions,
+        Func<string, CancellationToken, Task<IDalamudTextureWrap>>? imageLoader = null)
+        : base("Focus Loupe###BazookaLensFocusLoupe", ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse, forceMainWindow: true)
+    {
+        this.configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
+        this.ownUiSuppressionController = ownUiSuppressionController ?? throw new ArgumentNullException(nameof(ownUiSuppressionController));
+        this.historyService = historyService ?? throw new ArgumentNullException(nameof(historyService));
+        this.outputActions = outputActions ?? throw new ArgumentNullException(nameof(outputActions));
+        this.imageLoader = imageLoader ?? DefaultLoadFullResTextureAsync;
+
+        this.Size = InitialWindowSize;
+        this.SizeCondition = ImGuiCond.FirstUseEver;
+        this.SizeConstraints = new WindowSizeConstraints
+        {
+            MinimumSize = MinWindowSize,
+            MaximumSize = MaxWindowSize,
+        };
+    }
+
+    internal bool HasLoadedTexture
+    {
+        get
+        {
+            lock (this.loadLock)
+                return this.loadedTexture is not null;
+        }
+    }
+
+    internal bool IsLoadingTexture
+    {
+        get
+        {
+            lock (this.loadLock)
+                return this.isLoading;
+        }
+    }
+
+    internal LoupeZoomMode ZoomMode => this.zoomMode;
+
+    public void OpenEntry(Guid entryId, bool preferRaw = false)
+    {
+        var entry = this.historyService.GetEntry(entryId);
+        if (entry is null)
+        {
+            this.ReleaseLoadedTexture();
+            this.IsOpen = false;
+            return;
+        }
+
+        var useRaw = preferRaw &&
+            !string.IsNullOrWhiteSpace(entry.RawFilePath) &&
+            this.historyService.RawExistsOnDisk(entry.Id);
+        var path = useRaw ? entry.RawFilePath! : entry.FilePath;
+
+        this.activeEntryId = entry.Id;
+        this.viewingRaw = useRaw;
+        this.zoomMode = LoupeZoomMode.Actual100;
+        this.panOffset = Vector2.Zero;
+        this.isDraggingCanvas = false;
+        this.IsOpen = true;
+        this.StartLoad(path);
+    }
+
+    /// <summary>
+    /// Synchronously closes the Loupe window and immediately disposes any loaded full-res texture
+    /// BEFORE a new capture begins so VRAM is never pressured during high-resolution captures.
+    /// </summary>
+    public void CloseAndDisposeForCapture()
+    {
+        this.IsOpen = false;
+        this.isDraggingCanvas = false;
+        this.ReleaseLoadedTexture();
+    }
+
+    public override void OnClose()
+    {
+        this.isDraggingCanvas = false;
+        this.ReleaseLoadedTexture();
+    }
+
+    public override bool DrawConditions()
+    {
+        return !this.ownUiSuppressionController.IsSuppressed;
+    }
+
+    public override void Draw()
+    {
+        var uiScale = BazookaLensTheme.UiScale;
+        var entry = this.activeEntryId is { } id ? this.historyService.GetEntry(id) : null;
+        if (entry is null)
+        {
+            if (this.HasLoadedTexture || this.IsLoadingTexture)
+                this.ReleaseLoadedTexture();
+            ImGui.TextColored(BazookaLensTheme.MutedText, "Selected screenshot is no longer in session history.");
+            return;
+        }
+
+        this.DrawToolbar(entry, uiScale);
+        ImGui.Separator();
+        this.DrawCanvas(uiScale);
+    }
+
+    public void Dispose()
+    {
+        lock (this.loadLock)
+            this.disposed = true;
+
+        this.IsOpen = false;
+        this.ReleaseLoadedTexture();
+    }
+
+    private void DrawToolbar(CaptureHistoryEntry entry, float uiScale)
+    {
+        // Zoom toggles: Fit / 100% / 200%
+        this.DrawZoomToggleButton("Fit##LoupeZoomFit", LoupeZoomMode.Fit);
+        ImGui.SameLine();
+        this.DrawZoomToggleButton("100%##LoupeZoom100", LoupeZoomMode.Actual100);
+        ImGui.SameLine();
+        this.DrawZoomToggleButton("200%##LoupeZoom200", LoupeZoomMode.Zoom200);
+
+        // Optional Before (RAW) / After toggle when companion raw file exists.
+        if (!string.IsNullOrWhiteSpace(entry.RawFilePath) && this.historyService.RawExistsOnDisk(entry.Id))
+        {
+            ImGui.SameLine(0f, BazookaLensTheme.Scaled(12f, uiScale));
+            if (this.DrawModeToggleButton("After##LoupeAfter", !this.viewingRaw))
+            {
+                this.viewingRaw = false;
+                this.StartLoad(entry.FilePath);
+            }
+
+            ImGui.SameLine();
+            if (this.DrawModeToggleButton("Before (RAW)##LoupeBefore", this.viewingRaw))
+            {
+                this.viewingRaw = true;
+                this.StartLoad(entry.RawFilePath);
+            }
+        }
+
+        var currentPath = this.viewingRaw && !string.IsNullOrWhiteSpace(entry.RawFilePath)
+            ? entry.RawFilePath
+            : entry.FilePath;
+
+        // Actions: Copy, Share JPG, Folder
+        ImGui.SameLine(0f, BazookaLensTheme.Scaled(12f, uiScale));
+        var existsOnDisk = File.Exists(currentPath);
+        ImGui.BeginDisabled(!existsOnDisk);
+        if (ImGui.SmallButton("Copy##LoupeCopy"))
+            this.outputActions.CopyFile(currentPath);
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            ImGui.SetTooltip("Copy file to clipboard (CF_HDROP)");
+
+        ImGui.SameLine();
+        var shareBusy = this.outputActions.IsExportingShareJpg || !this.outputActions.CanExportShareJpg;
+        if (shareBusy && existsOnDisk)
+            ImGui.BeginDisabled();
+        if (ImGui.SmallButton(this.outputActions.IsExportingShareJpg ? "Sharing...##LoupeShare" : "Share JPG##LoupeShare"))
+            this.outputActions.StartShareJpgExport(currentPath);
+        if (shareBusy && existsOnDisk)
+            ImGui.EndDisabled();
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            ImGui.SetTooltip($"Export resized {this.configuration.ShareJpgMaxEdge}px JPEG and copy image to clipboard");
+        ImGui.EndDisabled();
+
+        ImGui.SameLine();
+        if (ImGui.SmallButton("Folder##LoupeFolder"))
+            this.outputActions.OpenFolderSelectingFile(currentPath);
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Open folder and select file in Explorer");
+
+        // Header metadata line: dimensions · size · preset · file name
+        var formatLabel = entry.Format switch
+        {
+            CaptureImageFormat.Jpeg => "JPEG",
+            CaptureImageFormat.Bmp => "BMP",
+            _ => "PNG",
+        };
+        var presetSuffix = string.IsNullOrWhiteSpace(entry.PresetName) ? string.Empty : $" \u00B7 {entry.PresetName}";
+        var rawSuffix = this.viewingRaw ? " \u00B7 [RAW Before Effects]" : string.Empty;
+        var headerInfo = string.Create(
+            CultureInfo.InvariantCulture,
+            $"{entry.Width}\u00D7{entry.Height} \u00B7 {formatLabel} \u00B7 {RecentCapturesWindow.FormatFileSize(entry.FileSizeBytes)}{presetSuffix}{rawSuffix} \u00B7 {Path.GetFileName(currentPath)}");
+        ImGui.TextColored(BazookaLensTheme.MutedText, headerInfo);
+    }
+
+    private void DrawZoomToggleButton(string label, LoupeZoomMode mode)
+    {
+        if (this.DrawModeToggleButton(label, this.zoomMode == mode))
+        {
+            this.zoomMode = mode;
+            if (mode == LoupeZoomMode.Fit)
+                this.panOffset = Vector2.Zero;
+        }
+    }
+
+    private bool DrawModeToggleButton(string label, bool active)
+    {
+        if (active)
+        {
+            ImGui.PushStyleColor(ImGuiCol.Button, BazookaLensTheme.AccentPrimary);
+            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, BazookaLensTheme.AccentHovered);
+            ImGui.PushStyleColor(ImGuiCol.ButtonActive, BazookaLensTheme.AccentActive);
+        }
+
+        var clicked = ImGui.SmallButton(label);
+        if (active)
+            ImGui.PopStyleColor(3);
+        return clicked;
+    }
+
+    private void DrawCanvas(float uiScale)
+    {
+        var canvasFlags = ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse;
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, BazookaLensTheme.PanelFill);
+        if (!ImGui.BeginChild("##LoupeCanvas", Vector2.Zero, true, canvasFlags))
+        {
+            ImGui.EndChild();
+            ImGui.PopStyleColor();
+            return;
+        }
+
+        var canvasPos = ImGui.GetCursorScreenPos();
+        var canvasSize = ImGui.GetContentRegionAvail();
+        if (canvasSize.X <= 1f || canvasSize.Y <= 1f)
+        {
+            ImGui.EndChild();
+            ImGui.PopStyleColor();
+            return;
+        }
+
+        ImTextureID? handle = null;
+        var imageWidth = 0;
+        var imageHeight = 0;
+        bool loading;
+        string? error;
+        lock (this.loadLock)
+        {
+            if (this.loadedTexture is { } wrap)
+            {
+                handle = wrap.Handle;
+                imageWidth = wrap.Width;
+                imageHeight = wrap.Height;
+            }
+
+            loading = this.isLoading;
+            error = this.loadError;
+        }
+
+        var drawList = ImGui.GetWindowDrawList();
+        if (handle is { } texHandle && imageWidth > 0 && imageHeight > 0)
+        {
+            ImGui.InvisibleButton("##LoupePanSurface", canvasSize);
+            var hovered = ImGui.IsItemHovered();
+
+            if (hovered && ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left))
+            {
+                this.zoomMode = this.zoomMode == LoupeZoomMode.Fit ? LoupeZoomMode.Actual100 : LoupeZoomMode.Fit;
+                if (this.zoomMode == LoupeZoomMode.Fit)
+                    this.panOffset = Vector2.Zero;
+            }
+
+            if (ImGui.IsItemActive() && ImGui.IsMouseDown(ImGuiMouseButton.Left))
+            {
+                var mousePos = ImGui.GetMousePos();
+                if (!this.isDraggingCanvas)
+                {
+                    this.isDraggingCanvas = true;
+                    this.lastDragMousePos = mousePos;
+                }
+                else
+                {
+                    this.panOffset += mousePos - this.lastDragMousePos;
+                    this.lastDragMousePos = mousePos;
+                }
+            }
+            else
+            {
+                this.isDraggingCanvas = false;
+            }
+
+            var displaySize = CaptureLoupeMath.ComputeDisplaySize(this.zoomMode, canvasSize, imageWidth, imageHeight);
+            this.panOffset = CaptureLoupeMath.ClampPanOffset(this.panOffset, canvasSize, displaySize);
+            var imgMin = CaptureLoupeMath.ComputeImageTopLeft(canvasPos, canvasSize, displaySize, this.panOffset);
+            var imgMax = imgMin + displaySize;
+
+            drawList.PushClipRect(canvasPos, canvasPos + canvasSize, true);
+            drawList.AddImage(texHandle, imgMin, imgMax);
+            drawList.PopClipRect();
+
+            // Subtle zoom/pan hint pill in bottom-right of canvas.
+            var zoomLabel = this.zoomMode switch
+            {
+                LoupeZoomMode.Actual100 => "100% (1:1) \u00B7 Drag to pan \u00B7 Double-click Fit",
+                LoupeZoomMode.Zoom200 => "200% \u00B7 Drag to pan \u00B7 Double-click 100%",
+                _ => "Fit \u00B7 Double-click for 100%",
+            };
+            var pad = BazookaLensTheme.Scaled(new Vector2(8f, 4f), uiScale);
+            var textSize = ImGui.CalcTextSize(zoomLabel);
+            var pillSize = textSize + (pad * 2f);
+            var margin = BazookaLensTheme.Scaled(8f, uiScale);
+            var pillMin = canvasPos + canvasSize - pillSize - new Vector2(margin, margin);
+            var pillMax = pillMin + pillSize;
+            drawList.AddRectFilled(pillMin, pillMax, ImGui.GetColorU32(BazookaLensTheme.PillFill), BazookaLensTheme.Scaled(4f, uiScale));
+            drawList.AddText(pillMin + pad, ImGui.GetColorU32(BazookaLensTheme.MutedText), zoomLabel);
+        }
+        else if (loading)
+        {
+            const string loadingText = "Loading full-resolution image...";
+            var textSize = ImGui.CalcTextSize(loadingText);
+            var pos = canvasPos + ((canvasSize - textSize) * 0.5f);
+            drawList.AddText(pos, ImGui.GetColorU32(BazookaLensTheme.InfoText), loadingText);
+        }
+        else if (!string.IsNullOrWhiteSpace(error))
+        {
+            var msg = $"Could not load image: {error}";
+            ImGui.SetCursorScreenPos(canvasPos + BazookaLensTheme.Scaled(new Vector2(12f, 12f), uiScale));
+            ImGui.TextColored(BazookaLensTheme.ErrorText, msg);
+        }
+
+        ImGui.EndChild();
+        ImGui.PopStyleColor();
+    }
+
+    private void StartLoad(string imagePath)
+    {
+        CancellationTokenSource? oldCts;
+        IDalamudTextureWrap? oldTexture;
+        CancellationTokenSource newCts;
+        long generation;
+
+        lock (this.loadLock)
+        {
+            if (this.disposed)
+                return;
+
+            generation = ++this.loadGeneration;
+            oldCts = this.activeLoadCts;
+            oldTexture = this.loadedTexture;
+            this.loadedTexture = null;
+            this.isLoading = true;
+            this.loadError = null;
+            this.activeImagePath = imagePath;
+
+            newCts = new CancellationTokenSource();
+            this.activeLoadCts = newCts;
+        }
+
+        CancelAndDisposeCts(oldCts);
+        SafeDisposeWrap(oldTexture);
+
+        _ = this.LoadTextureCoreAsync(imagePath, generation, newCts.Token);
+    }
+
+    private async Task LoadTextureCoreAsync(string imagePath, long generation, CancellationToken ct)
+    {
+        try
+        {
+            var wrap = await this.imageLoader(imagePath, ct).ConfigureAwait(false);
+            var keepWrap = false;
+            lock (this.loadLock)
+            {
+                if (!this.disposed && this.IsOpen && this.loadGeneration == generation && !ct.IsCancellationRequested)
+                {
+                    this.loadedTexture = wrap;
+                    this.isLoading = false;
+                    this.loadError = null;
+                    keepWrap = true;
+                }
+            }
+
+            if (!keepWrap)
+                SafeDisposeWrap(wrap);
+        }
+        catch (OperationCanceledException)
+        {
+            lock (this.loadLock)
+            {
+                if (this.loadGeneration == generation)
+                    this.isLoading = false;
+            }
+        }
+        catch (Exception ex)
+        {
+            lock (this.loadLock)
+            {
+                if (this.loadGeneration == generation)
+                {
+                    this.isLoading = false;
+                    this.loadError = ex.Message;
+                }
+            }
+
+            PluginServices.Log?.Warning(ex, "Focus Loupe failed to load image: {Path}", imagePath);
+        }
+    }
+
+    private void ReleaseLoadedTexture()
+    {
+        CancellationTokenSource? oldCts;
+        IDalamudTextureWrap? oldTexture;
+
+        lock (this.loadLock)
+        {
+            this.loadGeneration++;
+            oldCts = this.activeLoadCts;
+            this.activeLoadCts = null;
+            oldTexture = this.loadedTexture;
+            this.loadedTexture = null;
+            this.isLoading = false;
+        }
+
+        CancelAndDisposeCts(oldCts);
+        SafeDisposeWrap(oldTexture);
+    }
+
+    private static async Task<IDalamudTextureWrap> DefaultLoadFullResTextureAsync(string imagePath, CancellationToken ct)
+    {
+        var decoded = await Task.Run(() => WicImageWriter.DecodeToRgba(imagePath, ct), ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        return await PluginServices.TextureProvider
+            .CreateFromRawAsync(
+                RawImageSpecification.Rgba32(decoded.Width, decoded.Height),
+                decoded.RgbaBytes,
+                "BazookaLens loupe",
+                ct)
+            .ConfigureAwait(false);
+    }
+
+    private static void CancelAndDisposeCts(CancellationTokenSource? cts)
+    {
+        if (cts is null)
+            return;
+
+        try
+        {
+            cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+
+        try
+        {
+            cts.Dispose();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private static void SafeDisposeWrap(IDalamudTextureWrap? wrap)
+    {
+        if (wrap is null)
+            return;
+
+        try
+        {
+            wrap.Dispose();
+        }
+        catch (Exception ex)
+        {
+            PluginServices.Log?.Warning(ex, "Failed to dispose Focus Loupe full-res texture.");
+        }
+    }
+}

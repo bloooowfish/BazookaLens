@@ -21,7 +21,11 @@ internal static class LastCaptureFooterRenderer
         Func<int>? pendingSaveCountProvider,
         Func<string?>? currentSavingFileProvider,
         float footerHeight,
-        float uiScale)
+        float uiScale,
+        Func<int>? historyCountProvider = null,
+        Action? toggleHistoryWindow = null,
+        Func<Guid?, (ImTextureID Handle, Vector2 Size)?>? thumbnailProvider = null,
+        Action<Guid>? openLoupeForEntry = null)
     {
         var childFlags = ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse;
         if (!ImGui.BeginChild("##LastCaptureFooter", new Vector2(0f, footerHeight), false, childFlags))
@@ -42,7 +46,20 @@ internal static class LastCaptureFooterRenderer
         var transientFeedback = outputActions.GetActiveFeedback();
         var lastResult = captureUiState.LastResult;
 
-        DrawThumbnailPlaceholder(thumbMin, thumbMax, lastResult, pendingCount, captureUiState.LastError, uiScale);
+        var liveThumbnail = pendingCount == 0 && captureUiState.LastError is null && lastResult is not null
+            ? thumbnailProvider?.Invoke(null)
+            : null;
+
+        DrawThumbnailSlot(
+            thumbMin,
+            thumbMax,
+            thumbSize,
+            lastResult,
+            pendingCount,
+            captureUiState.LastError,
+            liveThumbnail,
+            openLoupeForEntry,
+            uiScale);
 
         var gap = BazookaLensTheme.Scaled(10f, uiScale);
         var rightX = thumbMax.X + gap;
@@ -79,10 +96,13 @@ internal static class LastCaptureFooterRenderer
 
         ImGui.BeginDisabled(!hasResult);
 
-        if (ImGui.SmallButton("Open##LastResult"))
-            outputActions.OpenFile(outputPath);
+        if (toggleHistoryWindow is null)
+        {
+            if (ImGui.SmallButton("Open##LastResult"))
+                outputActions.OpenFile(outputPath);
+            ImGui.SameLine();
+        }
 
-        ImGui.SameLine();
         if (ImGui.SmallButton("Copy##LastResult"))
             outputActions.CopyFile(outputPath);
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
@@ -108,56 +128,95 @@ internal static class LastCaptureFooterRenderer
 
         ImGui.EndDisabled();
 
+        if (toggleHistoryWindow is not null)
+        {
+            ImGui.SameLine();
+            var historyCount = Math.Max(0, historyCountProvider?.Invoke() ?? 0);
+            var historyLabel = historyCount > 0
+                ? string.Create(CultureInfo.InvariantCulture, $"History ({historyCount})##LastHistory")
+                : "History##LastHistory";
+            if (ImGui.SmallButton(historyLabel))
+                toggleHistoryWindow();
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip($"Open recent captures gallery ({historyCount} / {CaptureHistoryService.MaxEntries})");
+        }
+
         ImGui.EndChild();
     }
 
-    private static void DrawThumbnailPlaceholder(
+    private static void DrawThumbnailSlot(
         Vector2 min,
         Vector2 max,
+        Vector2 thumbSize,
         CaptureResult? lastResult,
         int pendingCount,
         string? lastError,
+        (ImTextureID Handle, Vector2 Size)? liveThumbnail,
+        Action<Guid>? openLoupeForEntry,
         float uiScale)
     {
         var drawList = ImGui.GetWindowDrawList();
         var rounding = BazookaLensTheme.Scaled(BazookaLensTheme.ButtonRounding, uiScale);
         drawList.AddRectFilled(min, max, ImGui.GetColorU32(BazookaLensTheme.SurfaceCardFill), rounding);
 
-        var borderColor = lastError is not null
-            ? BazookaLensTheme.ScaleAlpha(BazookaLensTheme.ErrorText, 0.65f)
-            : lastResult is not null
-                ? BazookaLensTheme.ScaleAlpha(BazookaLensTheme.FrameBorder, 0.45f)
-                : BazookaLensTheme.SurfaceCardBorder;
-        drawList.AddRect(min, max, ImGui.GetColorU32(borderColor), rounding, ImDrawFlags.None, MathF.Max(1f, uiScale));
+        var canOpenLoupe = openLoupeForEntry is not null && lastResult is not null && pendingCount == 0 && lastError is null;
+        ImGui.SetCursorScreenPos(min);
+        var clicked = ImGui.InvisibleButton("##LastFooterThumbHit", thumbSize);
+        var hovered = ImGui.IsItemHovered();
 
-        string badge;
-        Vector4 textColor;
-        if (pendingCount > 0)
+        if (liveThumbnail is { } thumb && thumb.Size.X > 0f && thumb.Size.Y > 0f)
         {
-            badge = $"Saving ({pendingCount})";
-            textColor = BazookaLensTheme.InfoText;
-        }
-        else if (lastError is not null)
-        {
-            badge = "Error";
-            textColor = BazookaLensTheme.ErrorText;
-        }
-        else if (lastResult is not null && lastResult.OutputWidth > 0 && lastResult.OutputHeight > 0)
-        {
-            badge = RegionAspectPreset.FormatAspectRatio(lastResult.OutputWidth, lastResult.OutputHeight);
-            textColor = lastResult.Recovery.HasWarnings ? BazookaLensTheme.WarningText : BazookaLensTheme.PrimaryText;
+            var fitSize = RecentCapturesWindow.ComputeAspectFitSize(thumbSize, thumb.Size.X, thumb.Size.Y);
+            var imgMin = min + ((thumbSize - fitSize) * 0.5f);
+            var imgMax = imgMin + fitSize;
+            drawList.AddImage(thumb.Handle, imgMin, imgMax);
         }
         else
         {
-            badge = "LAST";
-            textColor = BazookaLensTheme.MutedText;
+            string badge;
+            Vector4 textColor;
+            if (pendingCount > 0)
+            {
+                badge = $"Saving ({pendingCount})";
+                textColor = BazookaLensTheme.InfoText;
+            }
+            else if (lastError is not null)
+            {
+                badge = "Error";
+                textColor = BazookaLensTheme.ErrorText;
+            }
+            else if (lastResult is not null && lastResult.OutputWidth > 0 && lastResult.OutputHeight > 0)
+            {
+                badge = RegionAspectPreset.FormatAspectRatio(lastResult.OutputWidth, lastResult.OutputHeight);
+                textColor = lastResult.Recovery.HasWarnings ? BazookaLensTheme.WarningText : BazookaLensTheme.PrimaryText;
+            }
+            else
+            {
+                badge = "LAST";
+                textColor = BazookaLensTheme.MutedText;
+            }
+
+            var textSize = ImGui.CalcTextSize(badge);
+            var center = min + ((max - min - textSize) * 0.5f);
+            drawList.PushClipRect(min, max, true);
+            drawList.AddText(center, ImGui.GetColorU32(textColor), badge);
+            drawList.PopClipRect();
         }
 
-        var textSize = ImGui.CalcTextSize(badge);
-        var center = min + ((max - min - textSize) * 0.5f);
-        drawList.PushClipRect(min, max, true);
-        drawList.AddText(center, ImGui.GetColorU32(textColor), badge);
-        drawList.PopClipRect();
+        var borderColor = hovered && canOpenLoupe
+            ? BazookaLensTheme.FrameBorder
+            : lastError is not null
+                ? BazookaLensTheme.ScaleAlpha(BazookaLensTheme.ErrorText, 0.65f)
+                : lastResult is not null
+                    ? BazookaLensTheme.ScaleAlpha(BazookaLensTheme.FrameBorder, 0.45f)
+                    : BazookaLensTheme.SurfaceCardBorder;
+        drawList.AddRect(min, max, ImGui.GetColorU32(borderColor), rounding, ImDrawFlags.None, MathF.Max(1f, uiScale));
+
+        if (clicked && canOpenLoupe)
+            openLoupeForEntry!(Guid.Empty);
+
+        if (hovered && canOpenLoupe)
+            ImGui.SetTooltip("Click to inspect latest capture at 100% in Focus Loupe");
     }
 
     private static (string Text, string Tooltip, Vector4 Color) ResolveStatusLine(

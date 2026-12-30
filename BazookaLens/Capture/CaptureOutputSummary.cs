@@ -19,11 +19,52 @@ internal sealed record CaptureOutputSummary(
     string? SizeWarning,
     double MaxSafeScale,
     bool ExceedsDeviceLimit,
-    string? BlockingError)
+    string? BlockingError,
+    CaptureSizeMode SizeMode = CaptureSizeMode.Scale,
+    int? TargetLongEdge = null,
+    bool IsTargetCapped = false,
+    string? TargetCapNotice = null)
 {
     private const long LargeBmpThresholdBytes = 100L * 1024 * 1024;
     private const int EightKWidth = 7680;
     private const int EightKHeight = 4320;
+
+    public static CaptureOutputSummary Compute(
+        int viewportWidth,
+        int viewportHeight,
+        bool regionEnabled,
+        CaptureRegion? configuredRegion,
+        CaptureSizeMode sizeMode,
+        double scale,
+        int targetLongEdge,
+        CaptureImageFormat format)
+    {
+        if (sizeMode != CaptureSizeMode.TargetLongEdge)
+            return Compute(viewportWidth, viewportHeight, regionEnabled, configuredRegion, scale, format);
+
+        var solved = TargetResolutionSolver.Solve(
+            viewportWidth,
+            viewportHeight,
+            regionEnabled,
+            configuredRegion,
+            targetLongEdge);
+
+        var baseSummary = Compute(
+            viewportWidth,
+            viewportHeight,
+            regionEnabled,
+            configuredRegion,
+            solved.EffectiveScale,
+            format);
+
+        return baseSummary with
+        {
+            SizeMode = CaptureSizeMode.TargetLongEdge,
+            TargetLongEdge = solved.TargetLongEdge,
+            IsTargetCapped = solved.IsCapped,
+            TargetCapNotice = solved.CapNotice,
+        };
+    }
 
     public static CaptureOutputSummary Compute(
         int viewportWidth,

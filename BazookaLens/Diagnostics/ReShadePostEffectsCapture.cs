@@ -55,21 +55,39 @@ internal sealed class ReShadePostEffectsTextureSizeMismatchException : Exception
     public uint ActualHeight { get; }
 }
 
+internal sealed record ReShadeCapturedFrames(
+    D3D11ShaderResourceTextureWrap PostEffectsTexture,
+    D3D11ShaderResourceTextureWrap? PreEffectsRawTexture = null) : IDisposable
+{
+    public void Dispose()
+    {
+        this.PostEffectsTexture.Dispose();
+        this.PreEffectsRawTexture?.Dispose();
+    }
+}
+
 internal sealed class ReShadePostEffectsCaptureRequest
 {
     private readonly object gate = new();
     private readonly ReShadeCaptureReadiness? readiness;
     private readonly int cleanCaptureFrames;
+    private readonly bool capturePreEffectsRaw;
     private readonly Action<ReShadeReadinessSnapshot>? onReadinessUpdated;
     private readonly Action<bool>? onCleanCaptureGateChanged;
-    private readonly TaskCompletionSource<D3D11ShaderResourceTextureWrap> completion =
+    private readonly TaskCompletionSource<ReShadeCapturedFrames> framesCompletion =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<D3D11ShaderResourceTextureWrap> postOnlyCompletion =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ReShadePostEffectsCaptureTimeoutDiagnostics timeoutDiagnostics = new();
 
     private D3D11ShaderResourceTextureWrap? candidate;
+    private D3D11ShaderResourceTextureWrap? rawCandidate;
+    private D3D11ShaderResourceTextureWrap? stagedPreEffectsRaw;
+    private nint stagedPreEffectsRuntime;
     private readonly Dictionary<ReShadeDofState, ReShadeFocusReadback> candidateSamples = [];
     private bool inCleanCaptureGate;
     private int cleanFramesObserved;
+    private bool waitedOneFrameForPreEffects;
     private bool loggedInitialProfile;
     private TimeSpan lastDiagnosticLogAt = TimeSpan.MinValue;
 
@@ -83,13 +101,15 @@ internal sealed class ReShadePostEffectsCaptureRequest
         int cleanCaptureFrames = 0,
         Action<ReShadeReadinessSnapshot>? onReadinessUpdated = null,
         Action<bool>? onCleanCaptureGateChanged = null,
-        ReShadeWaitPolicy waitPolicy = ReShadeWaitPolicy.Auto)
+        ReShadeWaitPolicy waitPolicy = ReShadeWaitPolicy.Auto,
+        bool capturePreEffectsRaw = false)
     {
         this.Region = region;
         this.ExpectedTexture = expectedTexture;
         this.ExpectedWindow = expectedWindow;
         this.readiness = waitForReadiness ? new ReShadeCaptureReadiness(extraFrames, unchangedResolution, waitPolicy) : null;
         this.cleanCaptureFrames = Math.Max(0, cleanCaptureFrames);
+        this.capturePreEffectsRaw = capturePreEffectsRaw;
         this.onReadinessUpdated = onReadinessUpdated;
         this.onCleanCaptureGateChanged = onCleanCaptureGateChanged;
     }
@@ -97,6 +117,51 @@ internal sealed class ReShadePostEffectsCaptureRequest
     public nint ExpectedWindow { get; }
 
     public int CleanCaptureFrames => this.cleanCaptureFrames;
+
+    public bool CapturePreEffectsRaw => this.capturePreEffectsRaw;
+
+    public bool ShouldCopyPreEffectsFrame
+    {
+        get
+        {
+            lock (this.gate)
+            {
+                if (!this.capturePreEffectsRaw || this.Task.IsCompleted || this.candidate is not null)
+                    return false;
+
+                if (this.readiness is null)
+                    return this.cleanCaptureFrames == 0 || (this.inCleanCaptureGate && this.cleanFramesObserved + 1 >= this.cleanCaptureFrames);
+
+                if (this.cleanCaptureFrames > 0)
+                    return this.inCleanCaptureGate && this.readiness.IsDelayMet && this.cleanFramesObserved + 1 >= this.cleanCaptureFrames;
+
+                return this.readiness.IsDelayMet;
+            }
+        }
+    }
+
+    public void StagePreEffectsCandidate(nint runtime, D3D11ShaderResourceTextureWrap? rawTexture)
+    {
+        D3D11ShaderResourceTextureWrap? toDispose = null;
+        lock (this.gate)
+        {
+            if (!this.capturePreEffectsRaw ||
+                this.Task.IsCompleted ||
+                this.candidate is not null ||
+                (this.readiness is { Runtime: not 0 } && this.readiness.Runtime != runtime))
+            {
+                toDispose = rawTexture;
+            }
+            else
+            {
+                toDispose = this.stagedPreEffectsRaw;
+                this.stagedPreEffectsRaw = rawTexture;
+                this.stagedPreEffectsRuntime = rawTexture is not null ? runtime : 0;
+            }
+        }
+
+        toDispose?.Dispose();
+    }
 
     internal bool InCleanCaptureGate
     {
@@ -159,6 +224,7 @@ internal sealed class ReShadePostEffectsCaptureRequest
         resetGate = this.inCleanCaptureGate;
         this.inCleanCaptureGate = false;
         this.cleanFramesObserved = 0;
+        this.waitedOneFrameForPreEffects = false;
     }
 
     // The copy and all final focus samples are submitted from one FinishEffects
@@ -196,6 +262,7 @@ internal sealed class ReShadePostEffectsCaptureRequest
                     {
                         if (!this.inCleanCaptureGate)
                         {
+                            this.DiscardStagedPreEffectsLocked();
                             if (!ready)
                                 return false;
 
@@ -207,6 +274,7 @@ internal sealed class ReShadePostEffectsCaptureRequest
 
                         if (!this.readiness.IsDelayMet)
                         {
+                            this.DiscardStagedPreEffectsLocked();
                             this.inCleanCaptureGate = false;
                             this.cleanFramesObserved = 0;
                             cleanGateChange = false;
@@ -215,10 +283,22 @@ internal sealed class ReShadePostEffectsCaptureRequest
 
                         this.cleanFramesObserved++;
                         if (this.cleanFramesObserved < this.cleanCaptureFrames)
+                        {
+                            this.DiscardStagedPreEffectsLocked();
                             return false;
+                        }
                     }
                     else if (!ready)
                     {
+                        this.DiscardStagedPreEffectsLocked();
+                        this.waitedOneFrameForPreEffects = false;
+                        return false;
+                    }
+                    else if (this.capturePreEffectsRaw && this.stagedPreEffectsRaw is null && !this.waitedOneFrameForPreEffects)
+                    {
+                        // Readiness just transitioned to ready in finish_effects; wait one frame so
+                        // the next frame's begin_effects sees ShouldCopyPreEffectsFrame == true.
+                        this.waitedOneFrameForPreEffects = true;
                         return false;
                     }
                 }
@@ -226,6 +306,7 @@ internal sealed class ReShadePostEffectsCaptureRequest
                 {
                     if (!this.inCleanCaptureGate)
                     {
+                        this.DiscardStagedPreEffectsLocked();
                         this.inCleanCaptureGate = true;
                         this.cleanFramesObserved = 0;
                         cleanGateChange = true;
@@ -233,7 +314,10 @@ internal sealed class ReShadePostEffectsCaptureRequest
                     }
                     this.cleanFramesObserved++;
                     if (this.cleanFramesObserved < this.cleanCaptureFrames)
+                    {
+                        this.DiscardStagedPreEffectsLocked();
                         return false;
+                    }
                 }
                 this.candidate = copyFrame();
                 if (this.candidate is null)
@@ -243,6 +327,25 @@ internal sealed class ReShadePostEffectsCaptureRequest
                         cleanGateChange = false;
                     return false;
                 }
+
+                if (this.capturePreEffectsRaw && this.stagedPreEffectsRaw is not null)
+                {
+                    if (this.stagedPreEffectsRuntime == runtime)
+                    {
+                        this.rawCandidate = this.stagedPreEffectsRaw;
+                        this.stagedPreEffectsRaw = null;
+                        this.stagedPreEffectsRuntime = 0;
+                    }
+                    else
+                    {
+                        this.DiscardStagedPreEffectsLocked();
+                    }
+                }
+                else
+                {
+                    this.DiscardStagedPreEffectsLocked();
+                }
+
                 if (this.readiness is not null)
                 {
                     foreach (var effect in profile.Effects)
@@ -285,19 +388,33 @@ internal sealed class ReShadePostEffectsCaptureRequest
         }
         if (this.candidateSamples.Count != 0)
             return false;
-        if (!this.completion.TrySetResult(this.candidate!))
+        var frames = new ReShadeCapturedFrames(this.candidate!, this.rawCandidate);
+        if (!this.framesCompletion.TrySetResult(frames))
         {
             this.DiscardCandidate();
             return false;
         }
+        this.postOnlyCompletion.TrySetResult(frames.PostEffectsTexture);
         this.candidate = null; // Ownership transferred to the waiter.
+        this.rawCandidate = null;
+        this.DiscardStagedPreEffectsLocked();
         return true;
+    }
+
+    private void DiscardStagedPreEffectsLocked()
+    {
+        this.stagedPreEffectsRaw?.Dispose();
+        this.stagedPreEffectsRaw = null;
+        this.stagedPreEffectsRuntime = 0;
     }
 
     private void DiscardCandidate()
     {
         this.candidate?.Dispose();
         this.candidate = null;
+        this.rawCandidate?.Dispose();
+        this.rawCandidate = null;
+        this.DiscardStagedPreEffectsLocked();
         foreach (var readback in this.candidateSamples.Values)
             readback.Dispose();
         this.candidateSamples.Clear();
@@ -307,7 +424,9 @@ internal sealed class ReShadePostEffectsCaptureRequest
 
     public ReShadePostEffectsCaptureTarget? ExpectedTexture { get; }
 
-    public Task<D3D11ShaderResourceTextureWrap> Task => this.completion.Task;
+    public Task<D3D11ShaderResourceTextureWrap> Task => this.postOnlyCompletion.Task;
+
+    public Task<ReShadeCapturedFrames> FramesTask => this.framesCompletion.Task;
 
     public long RecordTextureSizeMismatch(uint actualWidth, uint actualHeight)
     {
@@ -316,16 +435,39 @@ internal sealed class ReShadePostEffectsCaptureRequest
 
     public bool TrySetException(Exception exception)
     {
-        return this.completion.TrySetException(exception);
+        lock (this.gate)
+        {
+            var set = this.framesCompletion.TrySetException(exception);
+            this.postOnlyCompletion.TrySetException(exception);
+            if (set)
+                this.DiscardCandidate();
+            return set;
+        }
     }
 
     public bool TryCancel()
     {
         lock (this.gate)
-            return this.completion.TrySetCanceled();
+        {
+            var canceled = this.framesCompletion.TrySetCanceled();
+            this.postOnlyCompletion.TrySetCanceled();
+            if (canceled)
+                this.DiscardCandidate();
+            return canceled;
+        }
     }
 
     public async Task<D3D11ShaderResourceTextureWrap> WaitAsync(
+        TimeSpan timeout,
+        CancellationToken cancellationToken,
+        Action clearPending)
+    {
+        var frames = await this.WaitFramesAsync(timeout, cancellationToken, clearPending).ConfigureAwait(false);
+        frames.PreEffectsRawTexture?.Dispose();
+        return frames.PostEffectsTexture;
+    }
+
+    public async Task<ReShadeCapturedFrames> WaitFramesAsync(
         TimeSpan timeout,
         CancellationToken cancellationToken,
         Action clearPending)
@@ -341,7 +483,7 @@ internal sealed class ReShadePostEffectsCaptureRequest
                     var progress = this.readiness?.LastProgress ?? TimeSpan.Zero;
                     var lastActivity = progress > started ? progress : started;
                     remaining = timeout - (Stopwatch.GetElapsedTime(0) - lastActivity);
-                    if (remaining <= TimeSpan.Zero && !this.Task.IsCompleted)
+                    if (remaining <= TimeSpan.Zero && !this.FramesTask.IsCompleted)
                     {
                         this.TryCancel();
                         break;
@@ -349,18 +491,18 @@ internal sealed class ReShadePostEffectsCaptureRequest
                 }
                 try
                 {
-                    return await this.Task.WaitAsync(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, cancellationToken).ConfigureAwait(false);
+                    return await this.FramesTask.WaitAsync(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, cancellationToken).ConfigureAwait(false);
                 }
                 catch (TimeoutException)
                 {
-                    if (this.Task.IsCompleted)
-                        return await this.Task.ConfigureAwait(false);
+                    if (this.FramesTask.IsCompleted)
+                        return await this.FramesTask.ConfigureAwait(false);
                     // Recompute the remaining inactivity allowance at the new frame rate.
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
-                    if (!this.TryCancel() && this.Task.IsCompletedSuccessfully)
-                        return await this.Task.ConfigureAwait(false);
+                    if (!this.TryCancel() && this.FramesTask.IsCompletedSuccessfully)
+                        return await this.FramesTask.ConfigureAwait(false);
                     throw;
                 }
             }
@@ -374,6 +516,7 @@ internal sealed class ReShadePostEffectsCaptureRequest
             {
                 this.inCleanCaptureGate = false;
                 this.cleanFramesObserved = 0;
+                this.waitedOneFrameForPreEffects = false;
                 this.DiscardCandidate();
                 this.readiness?.Dispose();
             }

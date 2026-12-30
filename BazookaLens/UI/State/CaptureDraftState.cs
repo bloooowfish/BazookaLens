@@ -16,6 +16,16 @@ internal sealed class CaptureDraftState
 
     public bool IsScaleDraftDirty { get; private set; }
 
+    public int TargetLongEdgeDraft { get; set; }
+
+    public bool IsTargetLongEdgeDraftDirty { get; private set; }
+
+    public string FileNameTemplateDraft { get; set; }
+
+    public bool IsFileNameTemplateDraftDirty { get; private set; }
+
+    public string NewProfileNameDraft { get; set; } = string.Empty;
+
     public string SavePathDraft { get; set; }
 
     public string? SavePathError { get; set; }
@@ -54,6 +64,10 @@ internal sealed class CaptureDraftState
 
         this.defaultDirectoryProvider = defaultDirectoryProvider ?? pathService.GetScreenshotDirectory;
         this.CustomScaleText = FormatScale(configuration.Scale);
+        this.TargetLongEdgeDraft = TargetResolutionSolver.ClampTargetLongEdge(configuration.TargetLongEdge);
+        this.FileNameTemplateDraft = string.IsNullOrWhiteSpace(configuration.FileNameTemplate)
+            ? CapturePathTemplate.DefaultTemplate
+            : configuration.FileNameTemplate;
         this.SavePathDraft = configuration.SaveDirectory ?? this.defaultDirectoryProvider();
         this.GridRowsDraft = configuration.GridRows;
         this.GridColumnsDraft = configuration.GridColumns;
@@ -165,6 +179,88 @@ internal sealed class CaptureDraftState
         this.IsScaleDraftDirty = false;
         if (captureUiState is not null)
             captureUiState.HasInvalidScaleDraft = false;
+    }
+
+    public void SyncTargetLongEdgeIfClean(Configuration configuration)
+    {
+        if (!this.IsTargetLongEdgeDraftDirty)
+            this.TargetLongEdgeDraft = TargetResolutionSolver.ClampTargetLongEdge(configuration.TargetLongEdge);
+    }
+
+    public void SyncTargetLongEdgeFromConfiguration(int targetLongEdge)
+    {
+        this.TargetLongEdgeDraft = TargetResolutionSolver.ClampTargetLongEdge(targetLongEdge);
+        this.IsTargetLongEdgeDraftDirty = false;
+    }
+
+    public void MarkTargetLongEdgeEdited()
+    {
+        this.IsTargetLongEdgeDraftDirty = true;
+    }
+
+    public void CommitTargetLongEdgeDraft(Configuration configuration, Action? saveConfiguration = null)
+    {
+        var clamped = TargetResolutionSolver.ClampTargetLongEdge(this.TargetLongEdgeDraft);
+        configuration.TargetLongEdge = clamped;
+        (saveConfiguration ?? configuration.Save)();
+        this.TargetLongEdgeDraft = clamped;
+        this.IsTargetLongEdgeDraftDirty = false;
+    }
+
+    public void SyncFileNameTemplateIfClean(Configuration configuration)
+    {
+        if (!this.IsFileNameTemplateDraftDirty)
+        {
+            this.FileNameTemplateDraft = string.IsNullOrWhiteSpace(configuration.FileNameTemplate)
+                ? CapturePathTemplate.DefaultTemplate
+                : configuration.FileNameTemplate;
+        }
+    }
+
+    public void MarkFileNameTemplateEdited()
+    {
+        this.IsFileNameTemplateDraftDirty = true;
+    }
+
+    public void CommitFileNameTemplateDraft(Configuration configuration, Action? saveConfiguration = null)
+    {
+        var normalized = string.IsNullOrWhiteSpace(this.FileNameTemplateDraft)
+            ? CapturePathTemplate.DefaultTemplate
+            : this.FileNameTemplateDraft.Trim();
+        if (normalized.Length > CapturePathTemplate.MaxTemplateLength)
+            normalized = normalized[..CapturePathTemplate.MaxTemplateLength].Trim();
+
+        configuration.FileNameTemplate = normalized;
+        (saveConfiguration ?? configuration.Save)();
+        this.FileNameTemplateDraft = configuration.FileNameTemplate;
+        this.IsFileNameTemplateDraftDirty = false;
+    }
+
+    public void ResetFileNameTemplate(Configuration configuration, Action? saveConfiguration = null)
+    {
+        configuration.FileNameTemplate = CapturePathTemplate.DefaultTemplate;
+        (saveConfiguration ?? configuration.Save)();
+        this.FileNameTemplateDraft = configuration.FileNameTemplate;
+        this.IsFileNameTemplateDraftDirty = false;
+    }
+
+    public void SyncAllFromConfiguration(Configuration configuration, CaptureUiState? captureUiState = null)
+    {
+        this.SyncScaleFromConfiguration(configuration.Scale, captureUiState);
+        this.SyncTargetLongEdgeFromConfiguration(configuration.TargetLongEdge);
+        if (configuration.Region is { } region)
+            this.SyncRegion(region);
+        else
+            this.ClearRegionSync();
+        this.GridRowsDraft = configuration.GridRows;
+        this.GridColumnsDraft = configuration.GridColumns;
+        this.IsGridDraftDirty = false;
+        this.ExtraWaitFramesDraft = configuration.ExtraWaitFrames;
+        this.IsExtraWaitDraftDirty = false;
+        this.FileNameTemplateDraft = string.IsNullOrWhiteSpace(configuration.FileNameTemplate)
+            ? CapturePathTemplate.DefaultTemplate
+            : configuration.FileNameTemplate;
+        this.IsFileNameTemplateDraftDirty = false;
     }
 
     public void MarkSavePathEdited()
@@ -335,11 +431,21 @@ internal sealed class CaptureDraftState
         Action<string>? ensureDirectory = null,
         Action? saveConfiguration = null)
     {
-        if (this.IsScaleDraftDirty || !string.Equals(this.CustomScaleText, FormatScale(configuration.Scale), StringComparison.Ordinal))
+        if (configuration.SizeMode == CaptureSizeMode.TargetLongEdge)
+        {
+            if (this.IsTargetLongEdgeDraftDirty)
+                this.CommitTargetLongEdgeDraft(configuration, saveConfiguration);
+        }
+        else if (this.IsScaleDraftDirty || !string.Equals(this.CustomScaleText, FormatScale(configuration.Scale), StringComparison.Ordinal))
+        {
             this.TryCommitScaleDraft(configuration, maxSafeScale, captureUiState, saveConfiguration);
+        }
 
         if (this.IsSavePathDraftDirty)
             this.CommitSavePathDraft(configuration, pathService, ensureDirectory, saveConfiguration);
+
+        if (this.IsFileNameTemplateDraftDirty)
+            this.CommitFileNameTemplateDraft(configuration, saveConfiguration);
 
         if (configuration.RegionEnabled && this.IsRegionDraftDirty)
             this.CommitRegionDraft(configuration, viewportWidth, viewportHeight, saveConfiguration);
@@ -357,6 +463,9 @@ internal sealed class CaptureDraftState
         this.CustomScaleText = FormatScale(configuration.Scale);
         this.ScaleError = null;
         this.IsScaleDraftDirty = false;
+        this.TargetLongEdgeDraft = TargetResolutionSolver.ClampTargetLongEdge(configuration.TargetLongEdge);
+        this.IsTargetLongEdgeDraftDirty = false;
+        this.NewProfileNameDraft = string.Empty;
         this.IsRegionDraftDirty = false;
         this.LastSyncedRegion = null;
         this.IsGridDraftDirty = false;
@@ -372,6 +481,11 @@ internal sealed class CaptureDraftState
             this.SavePathError = null;
             this.IsSavePathDraftDirty = false;
         }
+
+        this.IsFileNameTemplateDraftDirty = false;
+        this.FileNameTemplateDraft = string.IsNullOrWhiteSpace(configuration.FileNameTemplate)
+            ? CapturePathTemplate.DefaultTemplate
+            : configuration.FileNameTemplate;
 
         this.IsExtraWaitDraftDirty = false;
         this.ExtraWaitFramesDraft = configuration.ExtraWaitFrames;

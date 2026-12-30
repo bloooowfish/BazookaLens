@@ -24,6 +24,8 @@ internal sealed class CommandRouter
         new("", "", BlensCommand.OpenUi, "Open the settings window."),
         new("help", "help", BlensCommand.Help, "Show this help."),
         new("shoot [scale]", "shoot 1.5", BlensCommand.Shoot, "Capture with configured settings; optional scale overrides one shot."),
+        new("shoot @<profile> [scale]", "shoot @portrait 2", BlensCommand.Shoot, "Capture using a saved shot profile; optional scale overrides one shot."),
+        new("profile <name>", "profile portrait", BlensCommand.Profile, "Apply a saved shot profile."),
         new("open-folder", "open-folder", BlensCommand.OpenFolder, "Open the screenshot folder."),
         new("status", "status", BlensCommand.Status, "Write runtime status to /xllog."),
         new("reshade-status", "reshade-status", BlensCommand.ReShadeStatus, "Print ReShade bridge availability."),
@@ -50,6 +52,8 @@ internal sealed class CommandRouter
     private readonly CaptureRequestService? captureRequestService;
     private readonly Action closeRegionEditorForCapture;
     private readonly Action openMainUi;
+    private readonly Func<string, double?, Task>? shootProfileAsync;
+    private readonly Func<string, bool>? applyProfile;
     private readonly CancellationToken unloadToken;
     private long commandSequence;
 
@@ -63,7 +67,9 @@ internal sealed class CommandRouter
         CancellationToken unloadToken,
         CaptureRequestService? captureRequestService = null,
         Action? closeRegionEditorForCapture = null,
-        Action? openMainUi = null)
+        Action? openMainUi = null,
+        Func<string, double?, Task>? shootProfileAsync = null,
+        Func<string, bool>? applyProfile = null)
     {
         this.statusService = statusService;
         this.reShadeExportProbe = reShadeExportProbe;
@@ -75,6 +81,8 @@ internal sealed class CommandRouter
         this.captureRequestService = captureRequestService;
         this.closeRegionEditorForCapture = closeRegionEditorForCapture ?? (() => { });
         this.openMainUi = openMainUi ?? (() => { });
+        this.shootProfileAsync = shootProfileAsync;
+        this.applyProfile = applyProfile;
     }
 
     public static ParsedBlensCommand Parse(string args)
@@ -96,7 +104,8 @@ internal sealed class CommandRouter
             "capture-region" => new ParsedBlensCommand(BlensCommand.Capture, ParseCapture(tokens, regionStart: 1, scaleIndex: null)),
             "capture-scale" => new ParsedBlensCommand(BlensCommand.Capture, ParseCapture(tokens, regionStart: null, scaleIndex: 1)),
             "capture-region-scale" => new ParsedBlensCommand(BlensCommand.Capture, ParseCapture(tokens, regionStart: 1, scaleIndex: 5)),
-            "shoot" => new ParsedBlensCommand(BlensCommand.Shoot, ShootScaleOverride: ParseShoot(tokens)),
+            "shoot" => ParseShootCommand(tokens),
+            "profile" => new ParsedBlensCommand(BlensCommand.Profile, ProfileName: ParseProfile(tokens)),
             "open-folder" => new ParsedBlensCommand(BlensCommand.OpenFolder, ParseNoOptions(tokens, "open-folder")),
             _ => throw new ArgumentException($"Unknown /blens command: {tokens[0]}", nameof(args)),
         };
@@ -148,7 +157,10 @@ internal sealed class CommandRouter
                 _ = this.RunCaptureCommandAsync(commandId, parsed.CaptureOptions!);
                 break;
             case BlensCommand.Shoot:
-                _ = this.RunShootCommandAsync(commandId, parsed.ShootScaleOverride);
+                _ = this.RunShootCommandAsync(commandId, parsed.ShootProfileName, parsed.ShootScaleOverride);
+                break;
+            case BlensCommand.Profile:
+                this.RunProfileCommand(commandId, parsed.ProfileName!);
                 break;
             case BlensCommand.OpenFolder:
                 this.RunOpenFolderCommand(commandId);
@@ -230,14 +242,51 @@ internal sealed class CommandRouter
         }
     }
 
-    private static double? ParseShoot(IReadOnlyList<string> tokens)
+    private static ParsedBlensCommand ParseShootCommand(IReadOnlyList<string> tokens)
     {
+        if (tokens.Count == 1)
+            return new ParsedBlensCommand(BlensCommand.Shoot);
+
+        if (tokens[1].StartsWith('@'))
+        {
+            var profileName = tokens[1][1..].Trim();
+            if (string.IsNullOrEmpty(profileName))
+                throw new ArgumentException("shoot @<profile> requires a profile name after '@'.");
+
+            if (tokens.Count > 3)
+                throw new ArgumentException("shoot @<profile> accepts at most one optional scale.");
+
+            var scaleOverride = tokens.Count == 3
+                ? ParseScale(tokens[2], "shoot")
+                : (double?)null;
+
+            return new ParsedBlensCommand(
+                BlensCommand.Shoot,
+                ShootScaleOverride: scaleOverride,
+                ShootProfileName: profileName);
+        }
+
         if (tokens.Count > 2)
             throw new ArgumentException("shoot accepts at most one optional scale.");
 
-        return tokens.Count == 2
-            ? ParseScale(tokens[1], "shoot")
-            : null;
+        return new ParsedBlensCommand(
+            BlensCommand.Shoot,
+            ShootScaleOverride: ParseScale(tokens[1], "shoot"));
+    }
+
+    private static string ParseProfile(IReadOnlyList<string> tokens)
+    {
+        if (tokens.Count < 2)
+            throw new ArgumentException("profile requires a profile name.");
+
+        var joined = string.Join(' ', tokens.Skip(1)).Trim();
+        if (joined.StartsWith('@'))
+            joined = joined[1..].Trim();
+
+        if (string.IsNullOrEmpty(joined))
+            throw new ArgumentException("profile requires a non-empty profile name.");
+
+        return joined;
     }
 
     private static CaptureOptions? ParseNoOptions(IReadOnlyList<string> tokens, string commandName)
@@ -320,7 +369,40 @@ internal sealed class CommandRouter
 
     private static string[] SplitArgs(string args)
     {
-        return args.Split(' ', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        if (string.IsNullOrWhiteSpace(args))
+            return [];
+
+        var tokens = new List<string>();
+        var current = new System.Text.StringBuilder();
+        var inQuotes = false;
+
+        for (var i = 0; i < args.Length; i++)
+        {
+            var ch = args[i];
+            if (ch == '"')
+            {
+                inQuotes = !inQuotes;
+                continue;
+            }
+
+            if (char.IsWhiteSpace(ch) && !inQuotes)
+            {
+                if (current.Length > 0)
+                {
+                    tokens.Add(current.ToString());
+                    current.Clear();
+                }
+
+                continue;
+            }
+
+            current.Append(ch);
+        }
+
+        if (current.Length > 0)
+            tokens.Add(current.ToString());
+
+        return tokens.ToArray();
     }
 
     private static string FormatHelpEntry(BlensCommandHelpEntry entry)
@@ -333,10 +415,21 @@ internal sealed class CommandRouter
 
     private static string FormatParsedOptions(ParsedBlensCommand parsed)
     {
+        if (parsed.ShootProfileName is not null)
+        {
+            return parsed.ShootScaleOverride is { } scale
+                ? $"@{parsed.ShootProfileName} scale={scale.ToString(CultureInfo.InvariantCulture)}"
+                : $"@{parsed.ShootProfileName}";
+        }
+
+        if (parsed.ProfileName is not null)
+            return $"profile={parsed.ProfileName}";
+
         return parsed.CaptureOptions?.ToString()
             ?? parsed.ResizeProbeOptions?.ToString()
             ?? parsed.RestoreDisplayOptions?.ToString()
             ?? parsed.ReShadeEventsAction?.ToString()
+            ?? parsed.ShootScaleOverride?.ToString(CultureInfo.InvariantCulture)
             ?? "<none>";
     }
 
@@ -465,10 +558,24 @@ internal sealed class CommandRouter
         }
     }
 
-    private async Task RunShootCommandAsync(long commandId, double? scaleOverride)
+    private async Task RunShootCommandAsync(long commandId, string? profileName, double? scaleOverride)
     {
         try
         {
+            if (profileName is not null)
+            {
+                if (this.shootProfileAsync is null)
+                    throw new InvalidOperationException("Profile shoot is not available before plugin configuration is loaded.");
+
+                PluginServices.Log.Information(
+                    "Command {CommandId} profile shoot started: Profile={ProfileName}, ScaleOverride={ScaleOverride}",
+                    commandId,
+                    profileName,
+                    scaleOverride?.ToString(CultureInfo.InvariantCulture) ?? "<profile>");
+                await this.shootProfileAsync(profileName, scaleOverride).ConfigureAwait(false);
+                return;
+            }
+
             if (this.captureRequestService is null)
                 throw new InvalidOperationException("Settings-backed shoot is not available before plugin configuration is loaded.");
 
@@ -503,6 +610,29 @@ internal sealed class CommandRouter
         {
             PluginServices.Log.Error(ex, "Command {CommandId} shoot failed.", commandId);
             PluginServices.ChatGui.PrintError($"Bazooka Lens shoot failed: {ex.Message}");
+        }
+    }
+
+    private void RunProfileCommand(long commandId, string profileName)
+    {
+        try
+        {
+            if (this.applyProfile is null)
+            {
+                PluginServices.ChatGui.PrintError("Bazooka Lens: profile switching is not available.");
+                return;
+            }
+
+            PluginServices.Log.Information("Command {CommandId} profile switch requested: Profile={ProfileName}", commandId, profileName);
+            if (this.applyProfile(profileName))
+                PluginServices.ChatGui.Print($"Bazooka Lens: applied profile '{profileName}'.");
+            else
+                PluginServices.ChatGui.PrintError($"Bazooka Lens: profile '{profileName}' not found.");
+        }
+        catch (Exception ex)
+        {
+            PluginServices.Log.Error(ex, "Command {CommandId} profile switch failed.", commandId);
+            PluginServices.ChatGui.PrintError($"Bazooka Lens profile failed: {ex.Message}");
         }
     }
 

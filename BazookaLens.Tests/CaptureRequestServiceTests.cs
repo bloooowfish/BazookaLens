@@ -345,6 +345,152 @@ public sealed class CaptureRequestServiceTests
         Assert.False(uiState.IsCapturing);
     }
 
+    [Fact]
+    public async Task CaptureClosesLoupeBeforeSuppressionBuildsOptInMetadataAndRecordsHistory()
+    {
+        var events = new List<string>();
+        var controller = new OwnUiSuppressionController();
+        var uiState = new CaptureUiState();
+        var progressState = new CaptureProgressState();
+        using var history = new CaptureHistoryService();
+        CaptureOptions? capturedOptions = null;
+
+        var config = new Configuration { EmbedMetadata = true, SaveRawCopy = true };
+        var provider = new CaptureSettingsProvider(config);
+        var service = new CaptureRequestService(
+            provider,
+            (options, _, _) =>
+            {
+                capturedOptions = options;
+                events.Add($"capture:suppressed={controller.IsSuppressed}");
+                return Task.FromResult(new CaptureResult(
+                    @"C:\shots\shot.png",
+                    new CaptureRecovery(false, []),
+                    "ReShadeFinishEffects",
+                    3840,
+                    2160,
+                    QueuedForSave: false));
+            },
+            controller,
+            uiState,
+            closeRegionEditorForCapture: () => events.Add($"closeRegion:suppressed={controller.IsSuppressed}"),
+            progressState: progressState,
+            closeLoupeForCapture: () => events.Add($"closeLoupe:suppressed={controller.IsSuppressed}"),
+            viewportSizeProvider: () => (1920, 1080),
+            zoneNameProvider: () => "Limsa Lominsa",
+            presetNameProvider: () => @"C:\Users\Alice\Presets\Warm.ini",
+            embedMetadataProvider: () => config.EmbedMetadata,
+            historyService: history);
+
+        var result = await service.CaptureFromConfiguredSettingsAsync(null, requireInteractiveAvailability: false, CancellationToken.None);
+
+        Assert.Equal(
+            new[] { "closeLoupe:suppressed=False", "closeRegion:suppressed=False", "capture:suppressed=True" },
+            events);
+        Assert.NotNull(capturedOptions);
+        Assert.True(capturedOptions!.SaveRawCopy);
+        Assert.NotNull(capturedOptions.Metadata);
+        Assert.Equal("Limsa Lominsa", capturedOptions.Metadata!.ZoneName);
+        Assert.Equal(1920, capturedOptions.Metadata.SourceWidth);
+        Assert.Equal(1080, capturedOptions.Metadata.SourceHeight);
+        Assert.Equal(1, history.Count);
+        Assert.NotNull(progressState.ActiveToast);
+        Assert.Equal(history.LatestEntry!.Id, progressState.ActiveToast!.HistoryEntryId);
+
+        // When EmbedMetadata is false, Metadata payload must remain null.
+        config.EmbedMetadata = false;
+        await service.CaptureFromConfiguredSettingsAsync(null, requireInteractiveAvailability: false, CancellationToken.None);
+        Assert.Null(capturedOptions!.Metadata);
+    }
+
+    [Fact]
+    public async Task CaptureRunsCountdownBeforeSuppressionAndCanCancelMidCountdown()
+    {
+        var controller = new OwnUiSuppressionController();
+        var uiState = new CaptureUiState();
+        var progressState = new CaptureProgressState();
+        var countdownStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var captureCalled = false;
+        var loupeClosed = false;
+
+        var countdown = new CountdownController(
+            delayAsync: async (delay, ct) =>
+            {
+                countdownStarted.TrySetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            });
+
+        var service = new CaptureRequestService(
+            new CaptureSettingsProvider(new Configuration { CountdownSeconds = 3 }),
+            (_, _, _) =>
+            {
+                captureCalled = true;
+                return Task.FromResult(new CaptureResult(@"C:\unused.png", new CaptureRecovery(false, [])));
+            },
+            controller,
+            uiState,
+            progressState: progressState,
+            closeLoupeForCapture: () => loupeClosed = true,
+            countdownController: countdown,
+            countdownSecondsProvider: () => 3);
+
+        var task = service.CaptureFromConfiguredSettingsAsync(null, requireInteractiveAvailability: false, CancellationToken.None);
+        await countdownStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(countdown.IsActive);
+        Assert.False(controller.IsSuppressed); // UI NOT suppressed during countdown!
+        Assert.False(loupeClosed);
+
+        Assert.True(service.TryCancelCurrentCapture());
+        await Assert.ThrowsAsync<CaptureUserCanceledException>(() => task);
+
+        Assert.False(captureCalled);
+        Assert.False(loupeClosed);
+        Assert.False(countdown.IsActive);
+        Assert.False(uiState.IsCapturing);
+        Assert.Equal("Capture canceled", progressState.ActiveToast!.Title);
+        Assert.Equal("Countdown canceled.", progressState.ActiveToast.Detail);
+    }
+
+    [Fact]
+    public async Task CaptureFromProfileAsync_AppliesProfileSettingsAndRejectsMissingProfile()
+    {
+        var config = new Configuration();
+        config.Profiles.Add(new CaptureProfile
+        {
+            Id = "p1",
+            Name = "Portrait",
+            SizeMode = CaptureSizeMode.TargetLongEdge,
+            TargetLongEdge = 3840,
+            ImageFormat = CaptureImageFormat.Jpeg,
+            SaveRawCopy = true,
+        });
+
+        CaptureOptions? observedOptions = null;
+        CaptureImageFormat? observedFormat = null;
+        var service = new CaptureRequestService(
+            new CaptureSettingsProvider(config),
+            (options, formatOverride, _, _) =>
+            {
+                observedOptions = options;
+                observedFormat = formatOverride;
+                return Task.FromResult(new CaptureResult(@"C:\portrait.jpg", new CaptureRecovery(false, [])));
+            },
+            new OwnUiSuppressionController(),
+            new CaptureUiState(),
+            viewportSizeProvider: () => (1920, 1080));
+
+        await service.CaptureFromProfileAsync("Portrait", scaleOverride: null, requireInteractiveAvailability: false, CancellationToken.None);
+
+        Assert.NotNull(observedOptions);
+        Assert.Equal(2.0, observedOptions!.Scale);
+        Assert.True(observedOptions.SaveRawCopy);
+        Assert.Equal(CaptureImageFormat.Jpeg, observedFormat);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.CaptureFromProfileAsync("MissingProfile", null, false, CancellationToken.None));
+    }
+
     private sealed class ActionDisposable(Action onDispose) : IDisposable
     {
         public void Dispose() => onDispose();

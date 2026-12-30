@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Numerics;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -10,11 +11,15 @@ using BazookaLens.UI;
 using BazookaLens.UI.Actions;
 using BazookaLens.UI.State;
 using BazookaLens.Windows;
+using Dalamud.Bindings.ImGui;
 using Dalamud.Game.Command;
-using Dalamud.IoC;
+using Dalamud.Interface.Textures;
+using Dalamud.Interface.Textures.TextureWraps;
 using Dalamud.Interface.Windowing;
+using Dalamud.IoC;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
+using Lumina.Excel.Sheets;
 
 namespace BazookaLens;
 
@@ -55,6 +60,9 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService]
     internal static IClientState ClientState { get; private set; } = null!;
 
+    [PluginService]
+    internal static IDataManager DataManager { get; private set; } = null!;
+
     private readonly CancellationTokenSource unloadCts = new();
     private readonly WindowSystem windowSystem = new("BazookaLens");
     private readonly RuntimeStatusService statusService;
@@ -68,8 +76,10 @@ public sealed class Plugin : IDalamudPlugin
     private readonly CaptureSettingsProvider captureSettingsProvider;
     private readonly CaptureUiState captureUiState = new();
     private readonly CaptureProgressState captureProgressState = new();
+    private readonly CountdownController countdownController = new();
     private readonly ShutterSoundService shutterSoundService = new();
     private readonly OwnUiSuppressionController ownUiSuppressionController = new();
+    private readonly CaptureHistoryService captureHistoryService;
     private readonly CaptureRequestService captureRequestService;
     private readonly CapturePathService pathService;
     private readonly CaptureDraftState captureDraftState;
@@ -80,10 +90,14 @@ public sealed class Plugin : IDalamudPlugin
     private readonly BazookaLensWindow mainWindow;
     private readonly SettingsWindow settingsWindow;
     private readonly MiniViewfinderWindow miniViewfinderWindow;
+    private readonly RecentCapturesWindow recentCapturesWindow;
+    private readonly CaptureLoupeWindow captureLoupeWindow;
     private readonly RegionOverlayWindow regionOverlayWindow;
     private readonly FramingPreviewOverlayWindow framingPreviewOverlayWindow;
     private readonly ShortcutCaptureOverlayWindow shortcutCaptureOverlayWindow;
     private readonly CaptureFeedbackOverlayWindow captureFeedbackOverlayWindow;
+    private int cachedViewportWidth = 1920;
+    private int cachedViewportHeight = 1080;
     private volatile bool disposing;
 
     public Plugin()
@@ -103,7 +117,7 @@ public sealed class Plugin : IDalamudPlugin
         UiBuilderVisibilityPolicy.Apply(PluginInterface.UiBuilder);
 
         this.configuration = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
-        this.configuration.Sanitize();
+        this.configuration.MigrateAndSanitize();
 
         Log.Information(
             "Bazooka Lens initializing: Version={Version}, ConfigDirectory={ConfigDirectory}, Assembly={Assembly}",
@@ -116,10 +130,15 @@ public sealed class Plugin : IDalamudPlugin
         this.reShadeEventBridge = new ReShadeEventBridge(reShadeExportProbe);
         this.resizeProbeService = new ResizeProbeService();
         this.captureSettingsProvider = new CaptureSettingsProvider(this.configuration);
-        this.pathService = new CapturePathService(() => this.captureSettingsProvider.ConfiguredSaveDirectory);
+        this.pathService = new CapturePathService(
+            () => this.captureSettingsProvider.ConfiguredSaveDirectory,
+            () => this.configuration.FileNameTemplate,
+            () => this.configuration.UseDateSubfolder);
         var encoderService = new ImageEncoderService(() => this.configuration.ImageFormat);
         this.viewportCaptureService = new ViewportCaptureService(encoderService, this.pathService);
         var uiVisibilityController = new UiVisibilityController();
+
+        this.captureHistoryService = new CaptureHistoryService(this.CreateHistoryThumbnailTexture);
 
         this.saveQueue = new AsyncCaptureSaveQueue(
             this.SaveQueuedJobAsync,
@@ -136,7 +155,29 @@ public sealed class Plugin : IDalamudPlugin
             isProgressHudEnabled: () => this.configuration.ShowCaptureProgressHud,
             saveQueue: this.saveQueue,
             jpegQualityProvider: () => this.configuration.JpegQuality,
-            autoCopyFileProvider: () => this.configuration.AutoCopyFileOnCapture);
+            autoCopyFileProvider: () => this.configuration.AutoCopyFileOnCapture,
+            embedMetadataProvider: () => this.configuration.EmbedMetadata);
+
+        this.captureDraftState = new CaptureDraftState(this.configuration, this.pathService);
+        this.textInputFocusTracker = new TextInputFocusTracker(this.captureUiState);
+        this.captureOutputActions = new CaptureOutputActions(
+            this.pathService,
+            this.CopyCapturedFileToClipboard,
+            this.ExportShareJpgAsync);
+        this.gposeAutoOpenPolicy = new GposeAutoOpenPolicy(ClientState.IsGPosing);
+
+        this.captureLoupeWindow = new CaptureLoupeWindow(
+            this.configuration,
+            this.ownUiSuppressionController,
+            this.captureHistoryService,
+            this.captureOutputActions);
+        this.recentCapturesWindow = new RecentCapturesWindow(
+            this.configuration,
+            this.ownUiSuppressionController,
+            this.captureHistoryService,
+            this.captureOutputActions,
+            this.OpenLoupeForEntry);
+
         this.regionOverlayWindow = new RegionOverlayWindow(
             this.configuration,
             this.ownUiSuppressionController,
@@ -153,7 +194,15 @@ public sealed class Plugin : IDalamudPlugin
             closeRegionEditorForCapture: this.regionOverlayWindow.CloseEditorForCapture,
             progressState: this.captureProgressState,
             enterFeedbackVisibilityScope: () => UiBuilderVisibilityPolicy.EnterCaptureFeedbackVisibilityScope(PluginInterface.UiBuilder),
-            isSaveQueueFull: () => this.saveQueue.IsFull);
+            isSaveQueueFull: () => this.saveQueue.IsFull,
+            closeLoupeForCapture: this.captureLoupeWindow.CloseAndDisposeForCapture,
+            countdownController: this.countdownController,
+            countdownSecondsProvider: () => this.configuration.CountdownSeconds,
+            viewportSizeProvider: this.GetCachedViewportSize,
+            zoneNameProvider: GetCurrentZoneName,
+            presetNameProvider: () => this.reShadeEventBridge.LastPresetPath,
+            embedMetadataProvider: () => this.configuration.EmbedMetadata,
+            historyService: this.captureHistoryService);
         this.shortcutCaptureOverlayWindow = new ShortcutCaptureOverlayWindow(
             this.configuration,
             this.ownUiSuppressionController,
@@ -166,16 +215,9 @@ public sealed class Plugin : IDalamudPlugin
             cancelShortcutLabelProvider: () => this.configuration.Shortcut?.ToString(),
             toastPositionProvider: () => this.configuration.ToastPosition,
             showToastThumbnailProvider: () => this.configuration.ShowToastThumbnail,
-            toastThumbnailProvider: null,
-            isReShadeActiveProvider: () => this.reShadeEventBridge.IsActive);
-
-        this.captureDraftState = new CaptureDraftState(this.configuration, this.pathService);
-        this.textInputFocusTracker = new TextInputFocusTracker(this.captureUiState);
-        this.captureOutputActions = new CaptureOutputActions(
-            this.pathService,
-            this.CopyCapturedFileToClipboard,
-            this.ExportShareJpgAsync);
-        this.gposeAutoOpenPolicy = new GposeAutoOpenPolicy(ClientState.IsGPosing);
+            toastThumbnailProvider: this.TryGetToastThumbnailHandle,
+            isReShadeActiveProvider: () => this.reShadeEventBridge.IsActive,
+            countdownController: this.countdownController);
 
         this.settingsWindow = new SettingsWindow(
             this.configuration,
@@ -201,7 +243,11 @@ public sealed class Plugin : IDalamudPlugin
             () => this.reShadeEventBridge.GetUiStatus(),
             isSaveQueueFullProvider: () => this.saveQueue.IsFull,
             onExpandToMain: this.SwitchFromMiniToMain,
-            onManualClose: this.gposeAutoOpenPolicy.NotifyManualClose);
+            onManualClose: this.gposeAutoOpenPolicy.NotifyManualClose,
+            countdownController: this.countdownController,
+            onCancelCountdown: this.CancelCurrentCaptureOrCountdown,
+            thumbnailProvider: this.TryGetThumbnailForUi,
+            openLoupeForEntry: this.OpenLoupeForEntry);
         this.mainWindow = new BazookaLensWindow(
             this.configuration,
             this.RunGuiCaptureAsync,
@@ -219,11 +265,20 @@ public sealed class Plugin : IDalamudPlugin
             focusTracker: this.textInputFocusTracker,
             outputActions: this.captureOutputActions,
             toggleSettingsUi: this.ToggleSettingsUi,
-            switchToMiniBar: this.SwitchFromMainToMini);
+            switchToMiniBar: this.SwitchFromMainToMini,
+            countdownController: this.countdownController,
+            historyCountProvider: () => this.captureHistoryService.Count,
+            toggleHistoryWindow: this.ToggleRecentCapturesUi,
+            thumbnailProvider: this.TryGetThumbnailForUi,
+            openLoupeForEntry: this.OpenLoupeForEntry,
+            activeZoneNameProvider: GetCurrentZoneName,
+            activePresetNameProvider: () => this.reShadeEventBridge.LastPresetPath);
 
         this.windowSystem.AddWindow(this.mainWindow);
         this.windowSystem.AddWindow(this.settingsWindow);
         this.windowSystem.AddWindow(this.miniViewfinderWindow);
+        this.windowSystem.AddWindow(this.recentCapturesWindow);
+        this.windowSystem.AddWindow(this.captureLoupeWindow);
         this.windowSystem.AddWindow(this.shortcutCaptureOverlayWindow);
         this.windowSystem.AddWindow(this.regionOverlayWindow);
         this.windowSystem.AddWindow(this.framingPreviewOverlayWindow);
@@ -231,6 +286,8 @@ public sealed class Plugin : IDalamudPlugin
         this.ownUiSuppressionController.Register(this.mainWindow);
         this.ownUiSuppressionController.Register(this.settingsWindow);
         this.ownUiSuppressionController.Register(this.miniViewfinderWindow);
+        this.ownUiSuppressionController.Register(this.recentCapturesWindow);
+        this.ownUiSuppressionController.Register(this.captureLoupeWindow);
         this.ownUiSuppressionController.Register(this.regionOverlayWindow);
         this.ownUiSuppressionController.Register(this.framingPreviewOverlayWindow);
         this.ownUiSuppressionController.Register(this.shortcutCaptureOverlayWindow);
@@ -259,7 +316,9 @@ public sealed class Plugin : IDalamudPlugin
             this.unloadCts.Token,
             this.captureRequestService,
             this.regionOverlayWindow.CloseEditorForCapture,
-            this.OpenMainUi);
+            this.OpenMainUi,
+            shootProfileAsync: this.ShootProfileFromCommandAsync,
+            applyProfile: this.ApplyProfileByName);
 
         CommandManager.AddHandler(CommandName, new CommandInfo(this.commandRouter.OnCommand)
         {
@@ -275,7 +334,107 @@ public sealed class Plugin : IDalamudPlugin
 
     private void ToggleSettingsUi() => this.settingsWindow.Toggle();
 
+    private void ToggleRecentCapturesUi() => this.recentCapturesWindow.Toggle();
+
     private void OpenMainUi() => this.mainWindow.IsOpen = true;
+
+    private void OpenLoupeForEntry(Guid entryId)
+    {
+        this.captureLoupeWindow.OpenEntry(entryId);
+    }
+
+    private void CancelCurrentCaptureOrCountdown()
+    {
+        _ = this.captureRequestService.TryCancelCurrentCapture();
+    }
+
+    private (ImTextureID Handle, Vector2 Size)? TryGetThumbnailForUi(Guid? entryId)
+    {
+        var targetId = entryId ?? Guid.Empty;
+        return this.captureHistoryService.TryGetThumbnailHandle(targetId, out var handle, out var size)
+            ? (handle, size)
+            : null;
+    }
+
+    private ImTextureID? TryGetToastThumbnailHandle(Guid entryId)
+    {
+        return this.captureHistoryService.TryGetThumbnailHandle(entryId, out var handle, out _)
+            ? handle
+            : null;
+    }
+
+    private IDalamudTextureWrap? CreateHistoryThumbnailTexture(ThumbnailImage thumb)
+    {
+        try
+        {
+            return TextureProvider.CreateFromRaw(
+                RawImageSpecification.Rgba32(thumb.Width, thumb.Height),
+                thumb.RgbaBytes,
+                "BazookaLens history thumbnail");
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Failed to upload history thumbnail texture ({Width}x{Height}).", thumb.Width, thumb.Height);
+            return null;
+        }
+    }
+
+    private (int Width, int Height) GetCachedViewportSize()
+    {
+        return (
+            Math.Max(1, Volatile.Read(ref this.cachedViewportWidth)),
+            Math.Max(1, Volatile.Read(ref this.cachedViewportHeight)));
+    }
+
+    private static string? GetCurrentZoneName()
+    {
+        try
+        {
+            var territoryId = ClientState?.TerritoryType ?? 0;
+            if (territoryId == 0)
+                return null;
+
+            var sheet = DataManager?.GetExcelSheet<TerritoryType>();
+            if (sheet is null || !sheet.TryGetRow(territoryId, out var territory))
+                return null;
+
+            var placeName = territory.PlaceName.ValueNullable?.Name.ExtractText();
+            return string.IsNullOrWhiteSpace(placeName) ? null : placeName.Trim();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private bool ApplyProfileByName(string profileName)
+    {
+        var profile = CaptureProfile.FindByName(this.configuration.Profiles, profileName);
+        if (profile is null)
+            return false;
+
+        var (vw, vh) = this.GetCachedViewportSize();
+        profile.ApplyToConfiguration(this.configuration, vw, vh);
+        this.configuration.Save();
+        this.captureDraftState.SyncAllFromConfiguration(this.configuration, this.captureUiState);
+        return true;
+    }
+
+    private async Task ShootProfileFromCommandAsync(string profileName, double? scaleOverride)
+    {
+        var output = await this.captureRequestService
+            .CaptureFromProfileAsync(profileName, scaleOverride, requireInteractiveAvailability: false, this.unloadCts.Token)
+            .ConfigureAwait(false);
+        if (output.QueuedForSave)
+        {
+            Log.Information("Profile command capture queued for save: Profile={Profile}, Path={Path}", profileName, output.OutputPath);
+        }
+        else
+        {
+            ChatGui.Print($"Bazooka Lens: {output.Message}");
+            Log.Information("Profile command capture saved: Profile={Profile}, Path={Path}", profileName, output.OutputPath);
+        }
+    }
 
     private void SwitchFromMainToMini()
     {
@@ -293,6 +452,21 @@ public sealed class Plugin : IDalamudPlugin
 
     private void OnFrameworkUpdate(IFramework framework)
     {
+        try
+        {
+            var viewport = ImGui.GetMainViewport();
+            var width = (int)MathF.Round(viewport.Size.X);
+            var height = (int)MathF.Round(viewport.Size.Y);
+            if (width >= 1 && height >= 1)
+            {
+                Volatile.Write(ref this.cachedViewportWidth, width);
+                Volatile.Write(ref this.cachedViewportHeight, height);
+            }
+        }
+        catch
+        {
+        }
+
         this.hotkeyService.OnFrameworkUpdate(framework);
 
         var action = this.gposeAutoOpenPolicy.Update(
@@ -307,14 +481,48 @@ public sealed class Plugin : IDalamudPlugin
             this.miniViewfinderWindow.IsOpen = false;
     }
 
-    private async Task<string> SaveQueuedJobAsync(CaptureSaveJob job, CancellationToken cancellationToken)
+    private async Task<CaptureSaveOutcome> SaveQueuedJobAsync(CaptureSaveJob job, CancellationToken cancellationToken)
     {
         var savedPath = await this.viewportCaptureService
-            .SaveRawFrameAsync(job.Frame, job.PreparedSave, job.JpegQuality, cancellationToken)
+            .SaveRawFrameAsync(job.Frame, job.PreparedSave, job.JpegQuality, cancellationToken, job.Metadata)
             .ConfigureAwait(false);
+
+        string? savedRawPath = null;
+        if (job.RawFrame is not null && !string.IsNullOrWhiteSpace(job.RawOutputPath))
+        {
+            var rawPrepared = new PreparedCaptureSave(job.RawOutputPath, job.PreparedSave.Encoder);
+            var rawMetadata = job.Metadata is not null
+                ? job.Metadata with { CaptureSource = "ReShadeBeginEffectsRaw" }
+                : null;
+            savedRawPath = await this.viewportCaptureService
+                .SaveRawFrameAsync(job.RawFrame, rawPrepared, job.JpegQuality, cancellationToken, rawMetadata)
+                .ConfigureAwait(false);
+        }
+
+        ThumbnailImage? thumbnail = null;
+        try
+        {
+            thumbnail = WicImageWriter.CreateThumbnailRgba(job.Frame, maxWidth: 320, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Log.Warning(ex, "Failed to generate 320px thumbnail for capture: {Path}", savedPath);
+        }
+
+        var fileSizeBytes = 0L;
+        try
+        {
+            if (File.Exists(savedPath))
+                fileSizeBytes = new FileInfo(savedPath).Length;
+        }
+        catch
+        {
+        }
+
         if (job.AutoCopyFile && !ClipboardService.TryCopyFileToClipboard(savedPath, out var clipError))
             Log.Warning("Auto-copy captured file to clipboard failed: {Error}", clipError ?? "<unknown>");
-        return savedPath;
+
+        return new CaptureSaveOutcome(savedPath, savedRawPath, fileSizeBytes, thumbnail);
     }
 
     private void OnAsyncSaveCompleted(CaptureSaveCompletion completion)
@@ -333,6 +541,17 @@ public sealed class Plugin : IDalamudPlugin
                 QueuedForSave: false);
             this.captureUiState.RecordSuccess(result);
 
+            var historyEntry = this.captureHistoryService.RecordCapture(
+                completion.OutputPath,
+                completion.OutputWidth,
+                completion.OutputHeight,
+                completion.Format,
+                completion.FileSizeBytes,
+                rawFilePath: completion.RawOutputPath,
+                presetName: completion.PresetName,
+                capturedAtUtc: completion.CapturedAtUtc,
+                thumbnail: completion.Thumbnail);
+
             var hasWarning = completion.UsedFallbackDirectory || completion.Recovery.HasWarnings;
             var title = completion.UsedFallbackDirectory
                 ? "Saved to fallback folder"
@@ -341,18 +560,21 @@ public sealed class Plugin : IDalamudPlugin
                     : completion.OutputWidth > 0 && completion.OutputHeight > 0
                         ? $"Saved {completion.OutputWidth}x{completion.OutputHeight}"
                         : "Screenshot saved";
+            var rawNotice = !string.IsNullOrWhiteSpace(completion.RawOutputPath) ? " (+ RAW)" : string.Empty;
             var detail = completion.UsedFallbackDirectory
-                ? $"{result.Message} (Saved to default screenshot folder.)"
-                : result.Message;
+                ? $"{result.Message}{rawNotice} (Saved to default screenshot folder.)"
+                : $"{result.Message}{rawNotice}";
 
             this.captureProgressState.ShowToast(
                 hasWarning ? CaptureToastKind.Warning : CaptureToastKind.Success,
                 title,
-                detail);
+                detail,
+                historyEntryId: historyEntry.Id);
             ChatGui.Print($"Bazooka Lens: {detail}");
             Log.Information(
-                "Async capture saved: Path={Path}, UsedFallback={UsedFallback}, Size={Width}x{Height}",
+                "Async capture saved: Path={Path}, RawPath={RawPath}, UsedFallback={UsedFallback}, Size={Width}x{Height}",
                 completion.OutputPath,
+                completion.RawOutputPath ?? "<none>",
                 completion.UsedFallbackDirectory,
                 completion.OutputWidth,
                 completion.OutputHeight);
@@ -399,6 +621,7 @@ public sealed class Plugin : IDalamudPlugin
                     Configuration.DefaultJpegQuality,
                     this.unloadCts.Token)
                 .ConfigureAwait(false);
+            this.captureHistoryService.SetSharePathByFilePath(sourcePath, sharePath);
             var copied = ClipboardService.TryCopyImageFileToClipboard(sharePath, out var clipError);
             if (!copied)
             {
@@ -530,6 +753,7 @@ public sealed class Plugin : IDalamudPlugin
     {
         this.disposing = true;
         Log.Information("Bazooka Lens disposing: cancelling active operations.");
+        this.countdownController.Cancel();
         this.captureCoordinator.RequestUnload();
         this.unloadCts.Cancel();
 
@@ -538,6 +762,9 @@ public sealed class Plugin : IDalamudPlugin
         PluginInterface.UiBuilder.OpenMainUi -= this.ToggleMainUi;
         PluginInterface.UiBuilder.OpenConfigUi -= this.ToggleSettingsUi;
         this.windowSystem.RemoveAllWindows();
+        this.captureLoupeWindow.CloseAndDisposeForCapture();
+        this.captureLoupeWindow.Dispose();
+        this.recentCapturesWindow.Dispose();
         this.mainWindow.Dispose();
         this.settingsWindow.Dispose();
         this.miniViewfinderWindow.Dispose();
@@ -555,6 +782,15 @@ public sealed class Plugin : IDalamudPlugin
         catch (Exception ex)
         {
             Log.Warning(ex, "Best-effort capture save queue drain failed.");
+        }
+
+        try
+        {
+            this.captureHistoryService.Dispose();
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Best-effort capture history disposal failed.");
         }
 
         try

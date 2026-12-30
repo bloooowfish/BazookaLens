@@ -27,4 +27,11 @@ public sealed class CommandRouterHelpTextTests
 
         Assert.Equal(entry.ExpectedCommand, parsed.Command);
     }
+
+    [Fact]
+    public void HelpEntriesDocumentProfileAndProfileShootWorkflows()
+    {
+        Assert.Contains(CommandRouter.HelpEntries, e => e.ExpectedCommand == BlensCommand.Profile);
+        Assert.Contains(CommandRouter.HelpEntries, e => e.ExpectedCommand == BlensCommand.Shoot && e.Usage.Contains("@<profile>", StringComparison.Ordinal));
+    }
 }

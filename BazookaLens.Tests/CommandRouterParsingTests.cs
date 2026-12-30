@@ -31,6 +31,8 @@ public sealed class CommandRouterParsingTests
         Assert.Contains(Environment.NewLine, CommandRouter.HelpText);
         Assert.DoesNotContain(" | ", CommandRouter.HelpText);
         Assert.Contains("/blens shoot [scale]", CommandRouter.HelpText);
+        Assert.Contains("/blens shoot @<profile> [scale]", CommandRouter.HelpText);
+        Assert.Contains("/blens profile <name>", CommandRouter.HelpText);
         Assert.DoesNotContain("/native" + "shot", CommandRouter.HelpText);
         Assert.Contains("optional scale overrides one shot", CommandRouter.HelpText);
         Assert.DoesNotContain("scale=2", CommandRouter.HelpText);
@@ -142,6 +144,44 @@ public sealed class CommandRouterParsingTests
         Assert.Equal(BlensCommand.Shoot, parsed.Command);
         Assert.Null(parsed.CaptureOptions);
         Assert.Equal(1.5, parsed.ShootScaleOverride);
+        Assert.Null(parsed.ShootProfileName);
+    }
+
+    [Fact]
+    public void ParseShootAcceptsProfileNameAndOptionalScaleOverride()
+    {
+        var profileOnly = CommandRouter.Parse("shoot @portrait");
+        Assert.Equal(BlensCommand.Shoot, profileOnly.Command);
+        Assert.Equal("portrait", profileOnly.ShootProfileName);
+        Assert.Null(profileOnly.ShootScaleOverride);
+
+        var profileWithScale = CommandRouter.Parse("shoot @portrait 2.5");
+        Assert.Equal(BlensCommand.Shoot, profileWithScale.Command);
+        Assert.Equal("portrait", profileWithScale.ShootProfileName);
+        Assert.Equal(2.5, profileWithScale.ShootScaleOverride);
+
+        var quotedProfile = CommandRouter.Parse("shoot \"@Portrait 4:5\" 1.5");
+        Assert.Equal(BlensCommand.Shoot, quotedProfile.Command);
+        Assert.Equal("Portrait 4:5", quotedProfile.ShootProfileName);
+        Assert.Equal(1.5, quotedProfile.ShootScaleOverride);
+
+        var atQuotedProfile = CommandRouter.Parse("shoot @\"Portrait 4:5\"");
+        Assert.Equal(BlensCommand.Shoot, atQuotedProfile.Command);
+        Assert.Equal("Portrait 4:5", atQuotedProfile.ShootProfileName);
+        Assert.Null(atQuotedProfile.ShootScaleOverride);
+    }
+
+    [Theory]
+    [InlineData("profile portrait", "portrait")]
+    [InlineData("profile Portrait 4:5", "Portrait 4:5")]
+    [InlineData("profile @Portrait", "Portrait")]
+    [InlineData("profile \"Portrait 4:5\"", "Portrait 4:5")]
+    public void ParseRecognizesProfileCommand(string args, string expectedProfileName)
+    {
+        var parsed = CommandRouter.Parse(args);
+
+        Assert.Equal(BlensCommand.Profile, parsed.Command);
+        Assert.Equal(expectedProfileName, parsed.ProfileName);
     }
 
     [Fact]
@@ -221,6 +261,12 @@ public sealed class CommandRouterParsingTests
     [InlineData("shoot 0")]
     [InlineData("shoot 4.1")]
     [InlineData("shoot 2 extra")]
+    [InlineData("shoot @")]
+    [InlineData("shoot @portrait 0")]
+    [InlineData("shoot @portrait nope")]
+    [InlineData("shoot @portrait 2 extra")]
+    [InlineData("profile")]
+    [InlineData("profile @")]
     [InlineData("open-folder extra")]
     [InlineData("reshade-events")]
     [InlineData("reshade-events start stop")]

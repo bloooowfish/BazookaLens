@@ -33,6 +33,10 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
     private readonly Func<bool>? isSaveQueueFullProvider;
     private readonly Action? onExpandToMain;
     private readonly Action? onManualClose;
+    private readonly CountdownController? countdownController;
+    private readonly Action? onCancelCountdown;
+    private readonly Func<Guid?, (ImTextureID Handle, Vector2 Size)?>? thumbnailProvider;
+    private readonly Action<Guid>? openLoupeForEntry;
     private readonly MiniViewfinderState state = new();
 
     private Vector2 lastBarSize = new(460f, 38f);
@@ -48,7 +52,11 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
         Func<ReShadeUiStatus>? reShadeStatusProvider = null,
         Func<bool>? isSaveQueueFullProvider = null,
         Action? onExpandToMain = null,
-        Action? onManualClose = null)
+        Action? onManualClose = null,
+        CountdownController? countdownController = null,
+        Action? onCancelCountdown = null,
+        Func<Guid?, (ImTextureID Handle, Vector2 Size)?>? thumbnailProvider = null,
+        Action<Guid>? openLoupeForEntry = null)
         : base(
             "Bazooka Lens Mini###BazookaLensMiniViewfinder",
             ImGuiWindowFlags.NoTitleBar |
@@ -71,6 +79,10 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
         this.isSaveQueueFullProvider = isSaveQueueFullProvider;
         this.onExpandToMain = onExpandToMain;
         this.onManualClose = onManualClose;
+        this.countdownController = countdownController;
+        this.onCancelCountdown = onCancelCountdown;
+        this.thumbnailProvider = thumbnailProvider;
+        this.openLoupeForEntry = openLoupeForEntry;
 
         this.ShowCloseButton = false;
         this.RespectCloseHotkey = false;
@@ -98,9 +110,16 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
 
     public override bool DrawConditions()
     {
-        // During upscaled capture, OwnUiSuppressionController hides the mini bar and delegates
-        // progress reporting to the resolution-scaled click-through CaptureFeedbackOverlayWindow.
-        return !this.ownUiSuppressionController.IsSuppressed && !this.captureUiState.IsCapturing;
+        // Clean capture always hides the mini bar via OwnUiSuppressionController.
+        if (this.ownUiSuppressionController.IsSuppressed)
+            return false;
+
+        // During self-timer countdown (before resize/clean capture starts), keep the bar visible for clickable Cancel.
+        if (this.countdownController?.IsActive == true)
+            return true;
+
+        // During upscaled capture, hide the mini bar and delegate progress reporting to CaptureFeedbackOverlayWindow.
+        return !this.captureUiState.IsCapturing;
     }
 
     public override void PreDraw()
@@ -143,9 +162,11 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
         var viewportWidth = Math.Max(1, (int)viewport.Size.X);
         var viewportHeight = Math.Max(1, (int)viewport.Size.Y);
 
+        var isCountdownActive = this.countdownController?.IsActive == true;
         var displayMode = this.state.Update(
             this.captureUiState.LastResult,
             this.captureUiState.IsCapturing,
+            isCountdownActive,
             DateTimeOffset.UtcNow);
 
         var summary = CaptureOutputSummary.Compute(
@@ -153,7 +174,9 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
             viewportHeight,
             this.configuration.RegionEnabled,
             this.configuration.Region,
+            this.configuration.SizeMode,
             this.configuration.Scale,
+            this.configuration.TargetLongEdge,
             this.configuration.ImageFormat);
 
         var availableWidth = MathF.Max(160f, viewport.Size.X - BazookaLensTheme.Scaled(32f, uiScale));
@@ -161,22 +184,78 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
 
         this.DrawDragGrip(viewport.Pos, viewport.Size, uiScale);
 
-        ImGui.SameLine();
-        this.DrawShootButton(summary);
-
-        if (displayMode == MiniBarDisplayMode.Completed && this.state.CompletedResult is { } completed)
+        if (displayMode == MiniBarDisplayMode.Countdown && this.countdownController is not null)
         {
-            this.DrawCompletedControls(completed);
+            this.DrawCountdownControls(summary, uiScale);
         }
         else
         {
-            this.DrawIdleControls(summary, visibility, viewportWidth, viewportHeight, uiScale);
+            ImGui.SameLine();
+            this.DrawShootButton(summary);
+
+            if (displayMode == MiniBarDisplayMode.Completed && this.state.CompletedResult is { } completed)
+            {
+                this.DrawCompletedControls(completed, uiScale);
+            }
+            else
+            {
+                this.DrawIdleControls(summary, visibility, viewportWidth, viewportHeight, uiScale);
+            }
         }
 
         ImGui.SameLine();
         this.DrawWindowActions();
 
         this.lastBarSize = ImGui.GetWindowSize();
+    }
+
+    private void DrawCountdownControls(CaptureOutputSummary summary, float uiScale)
+    {
+        var countdown = this.countdownController!;
+        var remainingCeil = countdown.RemainingSecondsCeil;
+
+        ImGui.SameLine();
+        ImGui.PushStyleColor(ImGuiCol.Button, BazookaLensTheme.DangerPrimary);
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, BazookaLensTheme.DangerHovered);
+        ImGui.PushStyleColor(ImGuiCol.ButtonActive, BazookaLensTheme.DangerActive);
+        if (ImGui.Button("Cancel##MiniCountdownCancel"))
+        {
+            if (this.onCancelCountdown is not null)
+                this.onCancelCountdown();
+            else
+                countdown.Cancel();
+        }
+
+        ImGui.PopStyleColor(3);
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Cancel self-timer before capture starts.");
+
+        ImGui.SameLine();
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextColored(
+            BazookaLensTheme.InfoText,
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"Starting in {remainingCeil}s... | {summary.OutputWidth}\u00D7{summary.OutputHeight}"));
+
+        // Draw subtle bottom progress strip along the countdown bar.
+        var winPos = ImGui.GetWindowPos();
+        var winSize = ImGui.GetWindowSize();
+        var barHeight = BazookaLensTheme.Scaled(2.5f, uiScale);
+        var margin = BazookaLensTheme.Scaled(8f, uiScale);
+        var barMin = new Vector2(winPos.X + margin, winPos.Y + winSize.Y - barHeight - BazookaLensTheme.Scaled(1.5f, uiScale));
+        var barMax = new Vector2(MathF.Max(barMin.X + 4f, winPos.X + winSize.X - margin), barMin.Y + barHeight);
+        var drawList = ImGui.GetWindowDrawList();
+        drawList.AddRectFilled(barMin, barMax, ImGui.GetColorU32(BazookaLensTheme.ProgressTrack), barHeight * 0.5f);
+        var fillEndX = barMin.X + ((barMax.X - barMin.X) * Math.Clamp(countdown.ProgressFraction, 0f, 1f));
+        if (fillEndX > barMin.X)
+        {
+            drawList.AddRectFilled(
+                barMin,
+                new Vector2(fillEndX, barMax.Y),
+                ImGui.GetColorU32(BazookaLensTheme.ProgressFill),
+                barHeight * 0.5f);
+        }
     }
 
     private void DrawDragGrip(Vector2 viewportPos, Vector2 viewportSize, float uiScale)
@@ -238,6 +317,8 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
                 ImGui.SetTooltip(err);
             else if (isSaveQueueFull)
                 ImGui.SetTooltip("Save queue is full. Wait for pending saves to finish.");
+            else if (this.configuration.CountdownSeconds > 0)
+                ImGui.SetTooltip($"Capture screenshot ({this.configuration.CountdownSeconds}s self-timer)");
             else if (this.configuration.Shortcut is { } shortcut)
                 ImGui.SetTooltip($"Capture screenshot ({shortcut})");
             else
@@ -245,7 +326,7 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
         }
     }
 
-    private void DrawCompletedControls(CaptureResult completed)
+    private void DrawCompletedControls(CaptureResult completed, float uiScale)
     {
         ImGui.SameLine();
         ImGui.AlignTextToFramePadding();
@@ -255,6 +336,23 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
         ImGui.TextColored(
             completed.Recovery.HasWarnings ? BazookaLensTheme.WarningText : BazookaLensTheme.SuccessText,
             savedLabel);
+
+        if (this.thumbnailProvider?.Invoke(null) is { } thumb && thumb.Size.X > 0f && thumb.Size.Y > 0f)
+        {
+            ImGui.SameLine();
+            var thumbHeight = ImGui.GetFrameHeight();
+            var aspect = thumb.Size.X / thumb.Size.Y;
+            var thumbWidth = Math.Clamp(thumbHeight * aspect, thumbHeight * 0.6f, thumbHeight * 2.2f);
+            var pos = ImGui.GetCursorScreenPos();
+            var max = pos + new Vector2(thumbWidth, thumbHeight);
+            var drawList = ImGui.GetWindowDrawList();
+            drawList.AddImage(thumb.Handle, pos, max, Vector2.Zero, Vector2.One);
+            drawList.AddRect(pos, max, ImGui.GetColorU32(BazookaLensTheme.PillBorder), BazookaLensTheme.Scaled(2f, uiScale));
+            if (ImGui.InvisibleButton("##MiniCompletedThumb", new Vector2(thumbWidth, thumbHeight)))
+                this.openLoupeForEntry?.Invoke(Guid.Empty);
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip("Inspect 100% Focus Loupe");
+        }
 
         ImGui.SameLine();
         if (ImGui.SmallButton("Copy##MiniCopy"))
@@ -286,7 +384,7 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
         ImGui.AlignTextToFramePadding();
         var resColor = summary.ExceedsDeviceLimit
             ? BazookaLensTheme.ErrorText
-            : summary.SizeWarning is not null
+            : summary.IsTargetCapped || summary.SizeWarning is not null
                 ? BazookaLensTheme.WarningText
                 : BazookaLensTheme.PrimaryText;
         ImGui.TextColored(
@@ -295,6 +393,7 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
         if (ImGui.IsItemHovered())
         {
             var tip = summary.BlockingError
+                ?? summary.TargetCapNotice
                 ?? summary.SizeWarning
                 ?? $"{summary.OutputWidth}x{summary.OutputHeight} ({summary.AspectRatioText})";
             ImGui.SetTooltip(tip);
@@ -302,6 +401,12 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
 
         if (visibility.ShowScale)
         {
+            if (this.configuration.Profiles.Count > 0 && visibility.ShowAspect)
+            {
+                ImGui.SameLine();
+                this.DrawProfileCombo(viewportWidth, viewportHeight, uiScale);
+            }
+
             ImGui.SameLine();
             this.DrawScaleCombo(summary.MaxSafeScale, uiScale);
         }
@@ -366,21 +471,56 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
         }
     }
 
+    private void DrawProfileCombo(int viewportWidth, int viewportHeight, float uiScale)
+    {
+        var activeProfile = CaptureProfile.FindById(this.configuration.Profiles, this.configuration.ActiveProfileId);
+        var preview = activeProfile?.Name ?? "Profile";
+        ImGui.SetNextItemWidth(BazookaLensTheme.Scaled(88f, uiScale));
+        if (ImGui.BeginCombo("##MiniProfileCombo", preview))
+        {
+            var isManual = activeProfile is null;
+            if (ImGui.Selectable("Manual##MiniProfile_None", isManual))
+            {
+                this.configuration.ActiveProfileId = null;
+                this.configuration.Save();
+            }
+
+            foreach (var profile in this.configuration.Profiles)
+            {
+                var selected = activeProfile is not null && string.Equals(activeProfile.Id, profile.Id, StringComparison.Ordinal);
+                if (ImGui.Selectable($"{profile.Name}##MiniProfile_{profile.Id}", selected))
+                {
+                    profile.ApplyToConfiguration(this.configuration, viewportWidth, viewportHeight);
+                    this.configuration.Save();
+                    this.draftState.SyncAllFromConfiguration(this.configuration, this.captureUiState);
+                }
+            }
+
+            ImGui.EndCombo();
+        }
+
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip(activeProfile is null ? "Switch shot profile" : $"Active profile: {activeProfile.Name}");
+    }
+
     private void DrawScaleCombo(double maxSafeScale, float uiScale)
     {
-        var currentLabel = string.Create(CultureInfo.InvariantCulture, $"{this.configuration.Scale:0.##}x");
-        ImGui.SetNextItemWidth(BazookaLensTheme.Scaled(64f, uiScale));
+        var currentLabel = this.configuration.SizeMode == CaptureSizeMode.TargetLongEdge
+            ? string.Create(CultureInfo.InvariantCulture, $"{this.configuration.TargetLongEdge}px")
+            : string.Create(CultureInfo.InvariantCulture, $"{this.configuration.Scale:0.##}x");
+        ImGui.SetNextItemWidth(BazookaLensTheme.Scaled(70f, uiScale));
         if (ImGui.BeginCombo("##MiniScaleCombo", currentLabel))
         {
             foreach (var (label, scale) in ScaleSectionRenderer.ScalePresets)
             {
                 var disabled = Math.Abs(scale - 1.0) > double.Epsilon && CaptureScalePolicy.ExceedsSafeScale(scale, maxSafeScale);
-                var selected = Math.Abs(this.configuration.Scale - scale) < 0.001;
+                var selected = this.configuration.SizeMode == CaptureSizeMode.Scale && Math.Abs(this.configuration.Scale - scale) < 0.001;
                 if (disabled)
                     ImGui.BeginDisabled();
 
                 if (ImGui.Selectable($"{label}##MiniScale_{label}", selected))
                 {
+                    this.configuration.SizeMode = CaptureSizeMode.Scale;
                     this.configuration.Scale = scale;
                     this.configuration.Save();
                     this.draftState.SyncScaleFromConfiguration(scale, this.captureUiState);
@@ -390,11 +530,25 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
                     ImGui.EndDisabled();
             }
 
+            ImGui.Separator();
+            foreach (var (label, edge) in TargetResolutionSolver.Presets)
+            {
+                var selected = this.configuration.SizeMode == CaptureSizeMode.TargetLongEdge && this.configuration.TargetLongEdge == edge;
+                if (ImGui.Selectable($"Target {label}px##MiniTarget_{edge}", selected))
+                {
+                    this.configuration.SizeMode = CaptureSizeMode.TargetLongEdge;
+                    this.configuration.TargetLongEdge = edge;
+                    this.configuration.Save();
+                    this.draftState.SyncTargetLongEdgeFromConfiguration(edge);
+                    this.captureUiState.HasInvalidScaleDraft = false;
+                }
+            }
+
             ImGui.EndCombo();
         }
 
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip($"Capture scale (Max safe: {CaptureDraftState.FormatScale(maxSafeScale)}x)");
+            ImGui.SetTooltip($"Capture scale or target long edge (Max safe: {CaptureDraftState.FormatScale(maxSafeScale)}x)");
     }
 
     private void DrawReShadeIndicator(float uiScale)

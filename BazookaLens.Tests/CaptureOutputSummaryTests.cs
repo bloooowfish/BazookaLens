@@ -290,4 +290,48 @@ public sealed class CaptureOutputSummaryTests
         Assert.NotNull(over8k.SizeWarning);
         Assert.Contains(">8K", over8k.SizeWarning, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void ComputeTargetLongEdgeModeSolvesScaleAndReportsCapNoticeWithoutBlockingDeviceLimit()
+    {
+        var uncapped = CaptureOutputSummary.Compute(
+            viewportWidth: 1920,
+            viewportHeight: 1080,
+            regionEnabled: false,
+            configuredRegion: null,
+            sizeMode: CaptureSizeMode.TargetLongEdge,
+            scale: 1.0,
+            targetLongEdge: 3840,
+            format: CaptureImageFormat.Png);
+
+        Assert.Equal(CaptureSizeMode.TargetLongEdge, uncapped.SizeMode);
+        Assert.Equal(3840, uncapped.TargetLongEdge);
+        Assert.Equal(2.00, uncapped.Scale, precision: 6);
+        Assert.Equal(3840, uncapped.OutputWidth);
+        Assert.Equal(2160, uncapped.OutputHeight);
+        Assert.False(uncapped.IsTargetCapped);
+        Assert.Null(uncapped.TargetCapNotice);
+        Assert.False(uncapped.ExceedsDeviceLimit);
+        Assert.Null(uncapped.BlockingError);
+
+        // Capped at 8192px device limit on 4K viewport with cropped region.
+        var capped = CaptureOutputSummary.Compute(
+            viewportWidth: 3840,
+            viewportHeight: 2160,
+            regionEnabled: true,
+            configuredRegion: new CaptureRegion(960, 330, 1920, 1500),
+            sizeMode: CaptureSizeMode.TargetLongEdge,
+            scale: 1.0,
+            targetLongEdge: 5120,
+            format: CaptureImageFormat.Png);
+
+        Assert.Equal(CaptureSizeMode.TargetLongEdge, capped.SizeMode);
+        Assert.Equal(5120, capped.TargetLongEdge);
+        Assert.Equal(2.13, capped.Scale, precision: 6);
+        Assert.True(capped.IsTargetCapped);
+        Assert.NotNull(capped.TargetCapNotice);
+        Assert.Contains("8192px", capped.TargetCapNotice, StringComparison.Ordinal);
+        Assert.False(capped.ExceedsDeviceLimit);
+        Assert.Null(capped.BlockingError);
+    }
 }

@@ -110,7 +110,17 @@ internal static class SettingsSectionsRenderer
         float uiScale,
         ref bool textInputActive)
     {
-        DrawOutputSection(configuration, pathService, draftState, outputActions, openFolderDialog, uiScale, ref textInputActive);
+        DrawOutputSection(
+            configuration,
+            pathService,
+            draftState,
+            outputActions,
+            openFolderDialog,
+            diagnosticsSnapshotProvider,
+            viewportWidth,
+            viewportHeight,
+            uiScale,
+            ref textInputActive);
         ImGui.Separator();
 
         DrawShortcutSection(configuration, shortcutOverlayWindow);
@@ -147,6 +157,9 @@ internal static class SettingsSectionsRenderer
         CaptureDraftState draftState,
         CaptureOutputActions outputActions,
         Action openFolderDialog,
+        Func<ReShadeDiagnosticsSnapshot>? diagnosticsSnapshotProvider,
+        int viewportWidth,
+        int viewportHeight,
         float uiScale,
         ref bool textInputActive)
     {
@@ -154,6 +167,15 @@ internal static class SettingsSectionsRenderer
         DrawSavePathControls(configuration, pathService, draftState, outputActions, openFolderDialog, ref textInputActive);
         ImGui.Spacing();
         DrawFormatControls(configuration, uiScale);
+        ImGui.Spacing();
+        DrawFilenameTemplateAndMetadataControls(
+            configuration,
+            draftState,
+            diagnosticsSnapshotProvider,
+            viewportWidth,
+            viewportHeight,
+            uiScale,
+            ref textInputActive);
     }
 
     private static void DrawSavePathControls(
@@ -270,6 +292,140 @@ internal static class SettingsSectionsRenderer
             ImGui.SetTooltip("Automatically copy each saved screenshot file (CF_HDROP) to the clipboard.");
     }
 
+    private static void DrawFilenameTemplateAndMetadataControls(
+        Configuration configuration,
+        CaptureDraftState draftState,
+        Func<ReShadeDiagnosticsSnapshot>? diagnosticsSnapshotProvider,
+        int viewportWidth,
+        int viewportHeight,
+        float uiScale,
+        ref bool textInputActive)
+    {
+        draftState.SyncFileNameTemplateIfClean(configuration);
+
+        var useDateSubfolder = configuration.UseDateSubfolder;
+        if (ImGui.Checkbox("Organize into date subfolders (yyyy-MM-dd)##SettingsDateSubfolder", ref useDateSubfolder))
+        {
+            configuration.UseDateSubfolder = useDateSubfolder;
+            configuration.Save();
+        }
+
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Saves screenshots into a yyyy-MM-dd subfolder inside your output directory.");
+
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted("Filename template");
+        var isCustomTemplate = !string.Equals(
+            configuration.FileNameTemplate,
+            CapturePathTemplate.DefaultTemplate,
+            StringComparison.Ordinal);
+        if (isCustomTemplate)
+        {
+            ImGui.SameLine();
+            if (ImGui.SmallButton("Reset##SettingsTemplateReset"))
+                draftState.ResetFileNameTemplate(configuration);
+        }
+
+        ImGui.SetNextItemWidth(MathF.Max(BazookaLensTheme.Scaled(180f, uiScale), ImGui.GetContentRegionAvail().X));
+        var templateText = draftState.FileNameTemplateDraft;
+        var submitted = ImGui.InputText(
+            "##SettingsFileNameTemplate",
+            ref templateText,
+            CapturePathTemplate.MaxTemplateLength,
+            ImGuiInputTextFlags.EnterReturnsTrue);
+        draftState.FileNameTemplateDraft = templateText;
+
+        var edited = ImGui.IsItemEdited();
+        var commit = submitted || ImGui.IsItemDeactivatedAfterEdit();
+        textInputActive |= ImGui.IsItemActive();
+
+        if (edited)
+            draftState.MarkFileNameTemplateEdited();
+
+        if (commit)
+            draftState.CommitFileNameTemplateDraft(configuration);
+
+        // Quick clickable token chips (wrapped neatly inside available width).
+        var availRight = ImGui.GetCursorScreenPos().X + ImGui.GetContentRegionAvail().X;
+        var spacingX = ImGui.GetStyle().ItemSpacing.X;
+        var framePadX = ImGui.GetStyle().FramePadding.X * 2f;
+        for (var i = 0; i < CapturePathTemplate.SupportedTokens.Length; i++)
+        {
+            var (token, description) = CapturePathTemplate.SupportedTokens[i];
+            if (i > 0)
+            {
+                var nextWidth = ImGui.CalcTextSize(token).X + framePadX;
+                if (ImGui.GetItemRectMax().X + spacingX + nextWidth <= availRight)
+                    ImGui.SameLine();
+            }
+
+            if (ImGui.SmallButton($"{token}##TemplateToken_{i}"))
+            {
+                var current = draftState.FileNameTemplateDraft;
+                var separator = string.IsNullOrEmpty(current) || current.EndsWith('-') || current.EndsWith('_')
+                    ? string.Empty
+                    : "-";
+                draftState.FileNameTemplateDraft = current + separator + token;
+                draftState.MarkFileNameTemplateEdited();
+                draftState.CommitFileNameTemplateDraft(configuration);
+            }
+
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip($"Insert {token}: {description}");
+        }
+
+        // Live filename preview using current output resolution and active ReShade preset (if available).
+        var summary = CaptureOutputSummary.Compute(
+            viewportWidth,
+            viewportHeight,
+            configuration.RegionEnabled,
+            configuration.Region,
+            configuration.SizeMode,
+            configuration.Scale,
+            configuration.TargetLongEdge,
+            configuration.ImageFormat);
+        var extension = configuration.ImageFormat switch
+        {
+            CaptureImageFormat.Jpeg => ".jpg",
+            CaptureImageFormat.Bmp => ".bmp",
+            _ => ".png",
+        };
+        var activePreset = diagnosticsSnapshotProvider?.Invoke().PresetPath;
+        var sampleContext = new CapturePathContext(
+            Region: configuration.RegionEnabled ? summary.EffectiveSourceRegion : null,
+            OutputWidth: summary.OutputWidth,
+            OutputHeight: summary.OutputHeight,
+            Scale: summary.Scale,
+            ZoneName: "Limsa Lominsa",
+            PresetName: string.IsNullOrWhiteSpace(activePreset) ? "StudioPreset.ini" : activePreset,
+            Timestamp: DateTimeOffset.Now);
+        var preview = CapturePathTemplate.RenderPreview(
+            draftState.FileNameTemplateDraft,
+            configuration.UseDateSubfolder,
+            extension,
+            sampleContext);
+
+        ImGui.TextColored(BazookaLensTheme.MutedText, "Preview:");
+        ImGui.SameLine();
+        ImGui.PushStyleColor(ImGuiCol.Text, BazookaLensTheme.InfoText);
+        ImGui.TextWrapped(preview);
+        ImGui.PopStyleColor();
+
+        ImGui.Spacing();
+        var embedMetadata = configuration.EmbedMetadata;
+        if (ImGui.Checkbox("Embed technical metadata in PNG/JPEG (opt-in)##SettingsEmbedMetadata", ref embedMetadata))
+        {
+            configuration.EmbedMetadata = embedMetadata;
+            configuration.Save();
+        }
+
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.SetTooltip(
+                "Embeds scale, source/output resolution, capture source, ReShade preset filename, zone name, and UTC timestamp.\nCharacter name, world name, and OS username are never included.");
+        }
+    }
+
     private static void DrawShortcutSection(Configuration configuration, ShortcutCaptureOverlayWindow shortcutOverlayWindow)
     {
         ScaleSectionRenderer.DrawSectionHeader("Shortcut");
@@ -308,6 +464,16 @@ internal static class SettingsSectionsRenderer
                 "Note: Capture runs after ImGui. Other open Dalamud plugin windows will also be included in the screenshot while Keep game UI is enabled.");
             ImGui.PopStyleColor();
         }
+
+        var saveRawCopy = configuration.SaveRawCopy;
+        if (ImGui.Checkbox("Save pre-ReShade raw copy (_raw)##SettingsSaveRawCopy", ref saveRawCopy))
+        {
+            configuration.SaveRawCopy = saveRawCopy;
+            configuration.Save();
+        }
+
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("When ReShade post-effects capture is active, also saves the exact same frame before ReShade effects as {name}_raw.{ext}.");
     }
 
     private static void DrawGuidesAndOverlaySection(Configuration configuration, float uiScale)

@@ -1,7 +1,9 @@
 using System;
 using System.Buffers;
+using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 
 using TerraFX.Interop.DirectX;
@@ -10,6 +12,8 @@ using TerraFX.Interop.Windows;
 using static TerraFX.Interop.Windows.Windows;
 
 namespace BazookaLens.Capture;
+
+internal sealed record ThumbnailImage(int Width, int Height, byte[] RgbaBytes);
 
 internal static unsafe class WicImageWriter
 {
@@ -22,6 +26,7 @@ internal static unsafe class WicImageWriter
         CaptureImageFormat format,
         string outputPath,
         int jpegQuality = 92,
+        CaptureMetadataPayload? metadata = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(frame);
@@ -45,9 +50,173 @@ internal static unsafe class WicImageWriter
                     bytesPerPixel,
                     format,
                     jpegQuality,
+                    metadata,
                     cancellationToken);
             },
             cancellationToken);
+    }
+
+    public static ThumbnailImage CreateThumbnailRgba(
+        RawImageFrame frame,
+        int maxWidth = 320,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(frame);
+        if (maxWidth <= 0)
+            throw new ArgumentOutOfRangeException(nameof(maxWidth), maxWidth, "Thumbnail max width must be positive.");
+
+        ValidateFrame(frame, out var bytesPerPixel);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var (targetWidth, targetHeight) = ComputeScaledDimensions(frame.Width, frame.Height, maxWidth);
+
+        using var comScope = ComScope.Enter();
+        using var factory = CreateFactory();
+
+        // Pack into opaque 24bpp BGR first so IWICBitmapScaler never blends RGB with zero/partial alpha.
+        var bgrStride = checked(frame.Width * 3);
+        var bgrBuffer = ArrayPool<byte>.Shared.Rent(checked(bgrStride * frame.Height));
+        try
+        {
+            CopyFrameToOpaqueBgr24Buffer(factory.Get(), frame, bytesPerPixel, bgrBuffer, bgrStride, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            fixed (byte* pBgr = bgrBuffer)
+            {
+                var srcFormat = GUID.GUID_WICPixelFormat24bppBGR;
+                using var sourceBitmap = default(ComPtr<IWICBitmap>);
+                ThrowIfFailed(
+                    factory.Get()->CreateBitmapFromMemory(
+                        (uint)frame.Width,
+                        (uint)frame.Height,
+                        &srcFormat,
+                        (uint)bgrStride,
+                        checked((uint)(bgrStride * frame.Height)),
+                        pBgr,
+                        sourceBitmap.GetAddressOf()),
+                    "IWICImagingFactory.CreateBitmapFromMemory");
+
+                using var scaledSource = CreateScaledBgr24Source(
+                    factory.Get(),
+                    (IWICBitmapSource*)sourceBitmap.Get(),
+                    frame.Width,
+                    frame.Height,
+                    targetWidth,
+                    targetHeight,
+                    cancellationToken);
+
+                var rgbaBytes = CopyBgr24SourceToOpaqueRgba32(scaledSource.Get(), targetWidth, targetHeight, cancellationToken);
+                return new ThumbnailImage(targetWidth, targetHeight, rgbaBytes);
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(bgrBuffer);
+        }
+    }
+
+    public static ThumbnailImage DecodeToRgba(
+        string imagePath,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(imagePath);
+        if (!File.Exists(imagePath))
+            throw new FileNotFoundException("Image file was not found.", imagePath);
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        using var comScope = ComScope.Enter();
+        using var factory = CreateFactory();
+        using var source = CreateDecodedBgr24Source(
+            factory.Get(),
+            imagePath,
+            maxLongEdge: null,
+            out var width,
+            out var height,
+            cancellationToken);
+
+        var rgbaBytes = CopyBgr24SourceToOpaqueRgba32(source.Get(), width, height, cancellationToken);
+        return new ThumbnailImage(width, height, rgbaBytes);
+    }
+
+    internal static IReadOnlyDictionary<string, string> ReadPngTextMetadata(string pngPath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(pngPath);
+        if (!File.Exists(pngPath))
+            throw new FileNotFoundException("PNG file was not found.", pngPath);
+
+        var results = new Dictionary<string, string>(StringComparer.Ordinal);
+        using var comScope = ComScope.Enter();
+        using var factory = CreateFactory();
+        using var decoder = default(ComPtr<IWICBitmapDecoder>);
+        fixed (char* pPath = pngPath)
+        {
+            ThrowIfFailed(
+                factory.Get()->CreateDecoderFromFilename(
+                    pPath,
+                    null,
+                    GenericRead,
+                    WICDecodeOptions.WICDecodeMetadataCacheOnDemand,
+                    decoder.GetAddressOf()),
+                "IWICImagingFactory.CreateDecoderFromFilename");
+        }
+
+        using var frameDecode = default(ComPtr<IWICBitmapFrameDecode>);
+        ThrowIfFailed(decoder.Get()->GetFrame(0, frameDecode.GetAddressOf()), "IWICBitmapDecoder.GetFrame");
+
+        using var queryReader = default(ComPtr<IWICMetadataQueryReader>);
+        if (frameDecode.Get()->GetMetadataQueryReader(queryReader.GetAddressOf()).FAILED || queryReader.Get() is null)
+            return results;
+
+        for (var i = 0; i < 128; i++)
+        {
+            if (!TryReadMetadataString(queryReader.Get(), $"/[{i}]iTXt/Keyword", out var key) ||
+                string.IsNullOrEmpty(key))
+            {
+                break;
+            }
+
+            if (TryReadMetadataString(queryReader.Get(), $"/[{i}]iTXt/TextEntry", out var value) &&
+                value is not null)
+            {
+                results[key] = value;
+            }
+        }
+
+        return results;
+    }
+
+    internal static string? ReadJpegComment(string jpegPath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(jpegPath);
+        if (!File.Exists(jpegPath))
+            throw new FileNotFoundException("JPEG file was not found.", jpegPath);
+
+        using var comScope = ComScope.Enter();
+        using var factory = CreateFactory();
+        using var decoder = default(ComPtr<IWICBitmapDecoder>);
+        fixed (char* pPath = jpegPath)
+        {
+            ThrowIfFailed(
+                factory.Get()->CreateDecoderFromFilename(
+                    pPath,
+                    null,
+                    GenericRead,
+                    WICDecodeOptions.WICDecodeMetadataCacheOnDemand,
+                    decoder.GetAddressOf()),
+                "IWICImagingFactory.CreateDecoderFromFilename");
+        }
+
+        using var frameDecode = default(ComPtr<IWICBitmapFrameDecode>);
+        ThrowIfFailed(decoder.Get()->GetFrame(0, frameDecode.GetAddressOf()), "IWICBitmapDecoder.GetFrame");
+
+        using var queryReader = default(ComPtr<IWICMetadataQueryReader>);
+        if (frameDecode.Get()->GetMetadataQueryReader(queryReader.GetAddressOf()).FAILED || queryReader.Get() is null)
+            return null;
+
+        return TryReadMetadataString(queryReader.Get(), "/com/TextEntry", out var comment)
+            ? comment
+            : null;
     }
 
     public static string ExportResizedJpeg(
@@ -394,6 +563,7 @@ internal static unsafe class WicImageWriter
         int bytesPerPixel,
         CaptureImageFormat format,
         int jpegQuality,
+        CaptureMetadataPayload? metadata,
         CancellationToken cancellationToken)
     {
         var containerGuid = ImageEncoderService.GetEncoder(format).ContainerGuid;
@@ -418,6 +588,9 @@ internal static unsafe class WicImageWriter
         ThrowIfFailed(frameEncode.Get()->SetPixelFormat(&outPixelFormat), "IWICBitmapFrameEncode.SetPixelFormat");
         if (outPixelFormat != GUID.GUID_WICPixelFormat24bppBGR)
             throw new NotSupportedException($"WIC encoder for {format} did not accept GUID_WICPixelFormat24bppBGR.");
+
+        if (metadata is not null)
+            WriteFrameMetadata(frameEncode.Get(), format, metadata);
 
         var dxgiFormat = (DXGI_FORMAT)frame.DxgiFormat;
         switch (dxgiFormat)
@@ -852,6 +1025,396 @@ internal static unsafe class WicImageWriter
         var unscaledResult = default(ComPtr<IWICBitmapSource>);
         ThrowIfFailed(bgrSource.CopyTo(unscaledResult.GetAddressOf()), "IWICBitmapSource.CopyTo");
         return unscaledResult;
+    }
+
+    private static void WriteFrameMetadata(
+        IWICBitmapFrameEncode* frameEncode,
+        CaptureImageFormat format,
+        CaptureMetadataPayload metadata)
+    {
+        if (format == CaptureImageFormat.Bmp)
+            return;
+
+        using var queryWriter = default(ComPtr<IWICMetadataQueryWriter>);
+        ThrowIfFailed(
+            frameEncode->GetMetadataQueryWriter(queryWriter.GetAddressOf()),
+            "IWICBitmapFrameEncode.GetMetadataQueryWriter");
+
+        if (format == CaptureImageFormat.Png)
+        {
+            var entries = metadata.ToPngTextEntries();
+            var index = 0;
+            foreach (var (key, value) in entries)
+            {
+                if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(value))
+                    continue;
+
+                SetMetadataAnsiString(queryWriter.Get(), $"/[{index}]iTXt/Keyword", key, asciiOnly: true);
+                SetMetadataWideString(queryWriter.Get(), $"/[{index}]iTXt/TextEntry", value);
+                index++;
+            }
+
+            return;
+        }
+
+        if (format == CaptureImageFormat.Jpeg)
+        {
+            var comment = metadata.ToJpegComment();
+            if (!string.IsNullOrWhiteSpace(comment))
+                SetMetadataAnsiString(queryWriter.Get(), "/com/TextEntry", comment, asciiOnly: false);
+        }
+    }
+
+    private static void SetMetadataAnsiString(
+        IWICMetadataQueryWriter* queryWriter,
+        string queryPath,
+        string value,
+        bool asciiOnly)
+    {
+        var encoding = asciiOnly ? Encoding.ASCII : Encoding.UTF8;
+        var byteCount = encoding.GetByteCount(value);
+        var buffer = new byte[byteCount + 1];
+        encoding.GetBytes(value, 0, value.Length, buffer, 0);
+        buffer[byteCount] = 0;
+
+        fixed (char* pPath = queryPath)
+        fixed (byte* pBytes = buffer)
+        {
+            PROPVARIANT pv = default;
+            pv.vt = (ushort)VARENUM.VT_LPSTR;
+            pv.pszVal = (sbyte*)pBytes;
+            ThrowIfFailed(
+                queryWriter->SetMetadataByName(pPath, &pv),
+                $"IWICMetadataQueryWriter.SetMetadataByName({queryPath})");
+        }
+    }
+
+    private static void SetMetadataWideString(
+        IWICMetadataQueryWriter* queryWriter,
+        string queryPath,
+        string value)
+    {
+        fixed (char* pPath = queryPath)
+        fixed (char* pValue = value)
+        {
+            PROPVARIANT pv = default;
+            pv.vt = (ushort)VARENUM.VT_LPWSTR;
+            pv.pwszVal = pValue;
+            ThrowIfFailed(
+                queryWriter->SetMetadataByName(pPath, &pv),
+                $"IWICMetadataQueryWriter.SetMetadataByName({queryPath})");
+        }
+    }
+
+    private static bool TryReadMetadataString(
+        IWICMetadataQueryReader* queryReader,
+        string queryPath,
+        out string? value)
+    {
+        value = null;
+        PROPVARIANT pv = default;
+        fixed (char* pPath = queryPath)
+        {
+            if (queryReader->GetMetadataByName(pPath, &pv).FAILED)
+                return false;
+        }
+
+        try
+        {
+            if (pv.vt == (ushort)VARENUM.VT_LPWSTR && pv.pwszVal is not null)
+            {
+                value = Marshal.PtrToStringUni((nint)pv.pwszVal);
+                return true;
+            }
+
+            if (pv.vt == (ushort)VARENUM.VT_LPSTR && pv.pszVal is not null)
+            {
+                value = Marshal.PtrToStringUTF8((nint)pv.pszVal);
+                return true;
+            }
+
+            return false;
+        }
+        finally
+        {
+            _ = PropVariantClear(&pv);
+        }
+    }
+
+    private static void CopyFrameToOpaqueBgr24Buffer(
+        IWICImagingFactory* factory,
+        RawImageFrame frame,
+        int bytesPerPixel,
+        byte[] dstBgrBuffer,
+        int dstStride,
+        CancellationToken cancellationToken)
+    {
+        var dxgiFormat = (DXGI_FORMAT)frame.DxgiFormat;
+        switch (dxgiFormat)
+        {
+            case DXGI_FORMAT.DXGI_FORMAT_B8G8R8A8_UNORM:
+            case DXGI_FORMAT.DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+            case DXGI_FORMAT.DXGI_FORMAT_B8G8R8X8_UNORM:
+            case DXGI_FORMAT.DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
+                Pack8BitToBgr24Buffer(frame, dstBgrBuffer, dstStride, swapRedBlue: false, cancellationToken);
+                return;
+
+            case DXGI_FORMAT.DXGI_FORMAT_R8G8B8A8_UNORM:
+            case DXGI_FORMAT.DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+                Pack8BitToBgr24Buffer(frame, dstBgrBuffer, dstStride, swapRedBlue: true, cancellationToken);
+                return;
+
+            case DXGI_FORMAT.DXGI_FORMAT_R10G10B10A2_UNORM:
+            case DXGI_FORMAT.DXGI_FORMAT_R16G16B16A16_FLOAT:
+            case DXGI_FORMAT.DXGI_FORMAT_R16G16B16A16_UNORM:
+            case DXGI_FORMAT.DXGI_FORMAT_R32G32B32A32_FLOAT:
+                ConvertHighBitDepthToBgr24Buffer(factory, frame, dxgiFormat, bytesPerPixel, dstBgrBuffer, dstStride, cancellationToken);
+                return;
+
+            default:
+                throw new NotSupportedException($"DXGI format {dxgiFormat} ({frame.DxgiFormat}) is not supported by WicImageWriter.");
+        }
+    }
+
+    private static void Pack8BitToBgr24Buffer(
+        RawImageFrame frame,
+        byte[] dstBgrBuffer,
+        int dstStride,
+        bool swapRedBlue,
+        CancellationToken cancellationToken)
+    {
+        var width = frame.Width;
+        var height = frame.Height;
+        var srcPitch = frame.Pitch;
+
+        fixed (byte* pSrcBase = frame.Bytes)
+        fixed (byte* pDstBase = dstBgrBuffer)
+        {
+            for (var y = 0; y < height; y++)
+            {
+                if ((y & 63) == 0)
+                    cancellationToken.ThrowIfCancellationRequested();
+
+                var src = pSrcBase + checked((long)y * srcPitch);
+                var dst = pDstBase + checked((long)y * dstStride);
+                if (swapRedBlue)
+                {
+                    for (var x = 0; x < width; x++)
+                    {
+                        dst[0] = src[2];
+                        dst[1] = src[1];
+                        dst[2] = src[0];
+                        src += 4;
+                        dst += 3;
+                    }
+                }
+                else
+                {
+                    for (var x = 0; x < width; x++)
+                    {
+                        dst[0] = src[0];
+                        dst[1] = src[1];
+                        dst[2] = src[2];
+                        src += 4;
+                        dst += 3;
+                    }
+                }
+            }
+        }
+    }
+
+    private static void ConvertHighBitDepthToBgr24Buffer(
+        IWICImagingFactory* factory,
+        RawImageFrame frame,
+        DXGI_FORMAT dxgiFormat,
+        int bytesPerPixel,
+        byte[] dstBgrBuffer,
+        int dstStride,
+        CancellationToken cancellationToken)
+    {
+        var srcWicFormat = dxgiFormat switch
+        {
+            DXGI_FORMAT.DXGI_FORMAT_R10G10B10A2_UNORM => GUID.GUID_WICPixelFormat32bppRGBA1010102,
+            DXGI_FORMAT.DXGI_FORMAT_R16G16B16A16_FLOAT => GUID.GUID_WICPixelFormat64bppRGBAHalf,
+            DXGI_FORMAT.DXGI_FORMAT_R16G16B16A16_UNORM => GUID.GUID_WICPixelFormat64bppRGBA,
+            DXGI_FORMAT.DXGI_FORMAT_R32G32B32A32_FLOAT => GUID.GUID_WICPixelFormat128bppRGBAFloat,
+            _ => throw new NotSupportedException($"Unsupported high bit-depth DXGI format {dxgiFormat}."),
+        };
+
+        var width = frame.Width;
+        var height = frame.Height;
+        var srcPitch = frame.Pitch;
+        var stripStride = checked(width * bytesPerPixel);
+        var maxChunkRows = Math.Min(height, ChunkRowCount);
+        var opaqueStrip = ArrayPool<byte>.Shared.Rent(checked(stripStride * maxChunkRows));
+
+        try
+        {
+            fixed (byte* pSrcBase = frame.Bytes)
+            fixed (byte* pStripBase = opaqueStrip)
+            fixed (byte* pDstBase = dstBgrBuffer)
+            {
+                var y = 0;
+                while (y < height)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var rows = Math.Min(maxChunkRows, height - y);
+                    CopyRowsWithOpaqueAlpha(
+                        pSrcBase + checked((long)y * srcPitch),
+                        srcPitch,
+                        pStripBase,
+                        stripStride,
+                        width,
+                        rows,
+                        dxgiFormat);
+
+                    using var stripBitmap = default(ComPtr<IWICBitmap>);
+                    ThrowIfFailed(
+                        factory->CreateBitmapFromMemory(
+                            (uint)width,
+                            (uint)rows,
+                            &srcWicFormat,
+                            (uint)stripStride,
+                            checked((uint)(rows * stripStride)),
+                            pStripBase,
+                            stripBitmap.GetAddressOf()),
+                        "IWICImagingFactory.CreateBitmapFromMemory");
+
+                    using var converter = default(ComPtr<IWICFormatConverter>);
+                    ThrowIfFailed(
+                        factory->CreateFormatConverter(converter.GetAddressOf()),
+                        "IWICImagingFactory.CreateFormatConverter");
+
+                    var dstFormat = GUID.GUID_WICPixelFormat24bppBGR;
+                    ThrowIfFailed(
+                        converter.Get()->Initialize(
+                            (IWICBitmapSource*)stripBitmap.Get(),
+                            &dstFormat,
+                            WICBitmapDitherType.WICBitmapDitherTypeNone,
+                            null,
+                            0.0,
+                            WICBitmapPaletteType.WICBitmapPaletteTypeMedianCut),
+                        "IWICFormatConverter.Initialize");
+
+                    ThrowIfFailed(
+                        converter.Get()->CopyPixels(
+                            null,
+                            (uint)dstStride,
+                            checked((uint)(rows * dstStride)),
+                            pDstBase + checked((long)y * dstStride)),
+                        "IWICFormatConverter.CopyPixels");
+
+                    y += rows;
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(opaqueStrip);
+        }
+    }
+
+    private static ComPtr<IWICBitmapSource> CreateScaledBgr24Source(
+        IWICImagingFactory* factory,
+        IWICBitmapSource* source,
+        int srcWidth,
+        int srcHeight,
+        int dstWidth,
+        int dstHeight,
+        CancellationToken cancellationToken)
+    {
+        if (srcWidth == dstWidth && srcHeight == dstHeight)
+        {
+            var copy = default(ComPtr<IWICBitmapSource>);
+            ((IUnknown*)source)->AddRef();
+            copy.Attach(source);
+            return copy;
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        using var scaler = default(ComPtr<IWICBitmapScaler>);
+        ThrowIfFailed(
+            factory->CreateBitmapScaler(scaler.GetAddressOf()),
+            "IWICImagingFactory.CreateBitmapScaler");
+        ThrowIfFailed(
+            scaler.Get()->Initialize(
+                source,
+                (uint)dstWidth,
+                (uint)dstHeight,
+                WICBitmapInterpolationMode.WICBitmapInterpolationModeHighQualityCubic),
+            "IWICBitmapScaler.Initialize");
+
+        Guid scaledFormat = default;
+        ThrowIfFailed(scaler.Get()->GetPixelFormat(&scaledFormat), "IWICBitmapScaler.GetPixelFormat");
+        if (scaledFormat == GUID.GUID_WICPixelFormat24bppBGR)
+        {
+            var result = default(ComPtr<IWICBitmapSource>);
+            ThrowIfFailed(scaler.As(ref result), "IWICBitmapScaler.QueryInterface(IWICBitmapSource)");
+            return result;
+        }
+
+        using var postConverter = default(ComPtr<IWICFormatConverter>);
+        ThrowIfFailed(
+            factory->CreateFormatConverter(postConverter.GetAddressOf()),
+            "IWICImagingFactory.CreateFormatConverter");
+        var dstFormat = GUID.GUID_WICPixelFormat24bppBGR;
+        ThrowIfFailed(
+            postConverter.Get()->Initialize(
+                (IWICBitmapSource*)scaler.Get(),
+                &dstFormat,
+                WICBitmapDitherType.WICBitmapDitherTypeNone,
+                null,
+                0.0,
+                WICBitmapPaletteType.WICBitmapPaletteTypeMedianCut),
+            "IWICFormatConverter.Initialize");
+
+        var convertedResult = default(ComPtr<IWICBitmapSource>);
+        ThrowIfFailed(postConverter.As(ref convertedResult), "IWICFormatConverter.QueryInterface(IWICBitmapSource)");
+        return convertedResult;
+    }
+
+    private static byte[] CopyBgr24SourceToOpaqueRgba32(
+        IWICBitmapSource* source,
+        int width,
+        int height,
+        CancellationToken cancellationToken)
+    {
+        var bgrStride = checked(width * 3);
+        var bgrByteCount = checked(bgrStride * height);
+        var bgrBuffer = ArrayPool<byte>.Shared.Rent(bgrByteCount);
+        try
+        {
+            fixed (byte* pBgrBase = bgrBuffer)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                ThrowIfFailed(
+                    source->CopyPixels(null, (uint)bgrStride, (uint)bgrByteCount, pBgrBase),
+                    "IWICBitmapSource.CopyPixels");
+
+                var rgba = new byte[checked(width * height * 4)];
+                fixed (byte* pRgbaBase = rgba)
+                {
+                    var pixelCount = checked(width * height);
+                    var src = pBgrBase;
+                    var dst = pRgbaBase;
+                    for (var i = 0; i < pixelCount; i++)
+                    {
+                        dst[0] = src[2]; // R
+                        dst[1] = src[1]; // G
+                        dst[2] = src[0]; // B
+                        dst[3] = 255;    // A (opaque)
+                        src += 3;
+                        dst += 4;
+                    }
+                }
+
+                return rgba;
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(bgrBuffer);
+        }
     }
 
     private static void ConfigureEncoderProperties(

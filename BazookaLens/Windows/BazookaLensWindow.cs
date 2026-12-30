@@ -22,6 +22,8 @@ internal sealed class BazookaLensWindow : Window, IDisposable
     private static readonly Vector2 MaxWindowSize = new(680f, 960f);
     private static readonly Vector2 LogicalShootButtonSize = new(132f, 32f);
 
+    private static readonly string[] TimerLabels = ["Off", "3s", "5s", "10s"];
+
     private static readonly ReShadeUiStatus DefaultReShadeUiStatus = new(
         ReShadeUiMode.ViewportOnly,
         "Capture: Viewport",
@@ -44,6 +46,13 @@ internal sealed class BazookaLensWindow : Window, IDisposable
     private readonly Func<string?>? currentSavingFileProvider;
     private readonly Action? toggleSettingsUi;
     private readonly Action? switchToMiniBar;
+    private readonly CountdownController? countdownController;
+    private readonly Func<int>? historyCountProvider;
+    private readonly Action? toggleHistoryWindow;
+    private readonly Func<Guid?, (ImTextureID Handle, Vector2 Size)?>? thumbnailProvider;
+    private readonly Action<Guid>? openLoupeForEntry;
+    private readonly Func<string?>? activeZoneNameProvider;
+    private readonly Func<string?>? activePresetNameProvider;
 
     public BazookaLensWindow(
         Configuration configuration,
@@ -62,7 +71,14 @@ internal sealed class BazookaLensWindow : Window, IDisposable
         TextInputFocusTracker? focusTracker = null,
         CaptureOutputActions? outputActions = null,
         Action? toggleSettingsUi = null,
-        Action? switchToMiniBar = null)
+        Action? switchToMiniBar = null,
+        CountdownController? countdownController = null,
+        Func<int>? historyCountProvider = null,
+        Action? toggleHistoryWindow = null,
+        Func<Guid?, (ImTextureID Handle, Vector2 Size)?>? thumbnailProvider = null,
+        Action<Guid>? openLoupeForEntry = null,
+        Func<string?>? activeZoneNameProvider = null,
+        Func<string?>? activePresetNameProvider = null)
         : base("Bazooka Lens###BazookaLensMain", ImGuiWindowFlags.None, forceMainWindow: true)
     {
         this.configuration = configuration;
@@ -82,6 +98,13 @@ internal sealed class BazookaLensWindow : Window, IDisposable
         this.outputActions = outputActions ?? new CaptureOutputActions(pathService);
         this.toggleSettingsUi = toggleSettingsUi;
         this.switchToMiniBar = switchToMiniBar;
+        this.countdownController = countdownController;
+        this.historyCountProvider = historyCountProvider;
+        this.toggleHistoryWindow = toggleHistoryWindow;
+        this.thumbnailProvider = thumbnailProvider;
+        this.openLoupeForEntry = openLoupeForEntry;
+        this.activeZoneNameProvider = activeZoneNameProvider;
+        this.activePresetNameProvider = activePresetNameProvider;
 
         // Logical unscaled dimensions: WindowHost.ApplyConditionals multiplies by GlobalScale automatically.
         this.Size = InitialWindowSize;
@@ -137,7 +160,9 @@ internal sealed class BazookaLensWindow : Window, IDisposable
             viewportHeight,
             this.configuration.RegionEnabled,
             this.configuration.Region,
+            this.configuration.SizeMode,
             this.configuration.Scale,
+            this.configuration.TargetLongEdge,
             this.configuration.ImageFormat);
 
         // Zone 1: Fixed Header (zero vertical layout shift).
@@ -149,6 +174,9 @@ internal sealed class BazookaLensWindow : Window, IDisposable
         var footerTotalHeight = footerHeight + ImGui.GetStyle().ItemSpacing.Y + BazookaLensTheme.Scaled(4f, uiScale);
         if (ImGui.BeginChild("##MainBody", new Vector2(0f, -footerTotalHeight), false))
         {
+            this.DrawProfileRow(viewportWidth, viewportHeight, uiScale, ref textInputActive);
+            ImGui.Separator();
+
             ScaleSectionRenderer.Draw(
                 this.configuration,
                 this.captureUiState,
@@ -157,7 +185,8 @@ internal sealed class BazookaLensWindow : Window, IDisposable
                 viewportHeight,
                 summary.MaxSafeScale,
                 uiScale,
-                ref textInputActive);
+                ref textInputActive,
+                summary);
 
             ImGui.Separator();
 
@@ -174,7 +203,7 @@ internal sealed class BazookaLensWindow : Window, IDisposable
 
             ImGui.Separator();
 
-            RegionAndGuidesSectionRenderer.DrawWaitPolicySection(this.configuration, uiScale);
+            this.DrawWaitAndTimerSection(uiScale);
         }
 
         ImGui.EndChild();
@@ -188,7 +217,11 @@ internal sealed class BazookaLensWindow : Window, IDisposable
             this.pendingSaveCountProvider,
             this.currentSavingFileProvider,
             footerHeight,
-            uiScale);
+            uiScale,
+            this.historyCountProvider,
+            this.toggleHistoryWindow,
+            this.thumbnailProvider,
+            this.openLoupeForEntry);
 
         this.focusTracker.ReportSourceActive(TextInputFocusTracker.MainWindowSource, textInputActive);
     }
@@ -220,9 +253,26 @@ internal sealed class BazookaLensWindow : Window, IDisposable
 
         var canShoot = this.captureUiState.CanTriggerButtonCapture && !summary.ExceedsDeviceLimit;
         var isSaveQueueFull = this.isSaveQueueFullProvider?.Invoke() == true;
+        var isCountdownActive = this.countdownController?.IsActive == true;
         var contentRight = ImGui.GetCursorScreenPos().X + ImGui.GetContentRegionAvail().X;
 
-        if (this.captureUiState.IsCapturing && this.cancelCapture is not null)
+        if (isCountdownActive)
+        {
+            var remainingCeil = this.countdownController!.RemainingSecondsCeil;
+            ImGui.PushStyleColor(ImGuiCol.Button, BazookaLensTheme.DangerPrimary);
+            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, BazookaLensTheme.DangerHovered);
+            ImGui.PushStyleColor(ImGuiCol.ButtonActive, BazookaLensTheme.DangerActive);
+            if (ImGui.Button($"Cancel ({remainingCeil}s)###BazookaLensCancel", shootSize))
+            {
+                this.countdownController.Cancel();
+                _ = this.cancelCapture?.Invoke();
+            }
+
+            ImGui.PopStyleColor(3);
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip("Cancel self-timer countdown before capture starts.");
+        }
+        else if (this.captureUiState.IsCapturing && this.cancelCapture is not null)
         {
             ImGui.PushStyleColor(ImGuiCol.Button, BazookaLensTheme.DangerPrimary);
             ImGui.PushStyleColor(ImGuiCol.ButtonHovered, BazookaLensTheme.DangerHovered);
@@ -261,14 +311,21 @@ internal sealed class BazookaLensWindow : Window, IDisposable
                 _ = this.shootAsync();
             }
 
-            if (!shootEnabled && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
             {
-                if (summary.BlockingError is { } shootBlockingError)
-                    ImGui.SetTooltip(shootBlockingError);
-                else if (isSaveQueueFull)
-                    ImGui.SetTooltip("Save queue is full. Wait for pending saves to finish.");
-                else if (this.captureUiState.HasInvalidScaleDraft)
-                    ImGui.SetTooltip("Fix the custom scale input before shooting.");
+                if (!shootEnabled)
+                {
+                    if (summary.BlockingError is { } shootBlockingError)
+                        ImGui.SetTooltip(shootBlockingError);
+                    else if (isSaveQueueFull)
+                        ImGui.SetTooltip("Save queue is full. Wait for pending saves to finish.");
+                    else if (this.captureUiState.HasInvalidScaleDraft)
+                        ImGui.SetTooltip("Fix the custom scale input before shooting.");
+                }
+                else if (this.configuration.CountdownSeconds > 0)
+                {
+                    ImGui.SetTooltip($"Starts a {this.configuration.CountdownSeconds}s self-timer before capturing.");
+                }
             }
         }
 
@@ -292,17 +349,236 @@ internal sealed class BazookaLensWindow : Window, IDisposable
                 $"Output: {summary.OutputWidth}\u00D7{summary.OutputHeight} \u00B7 {formatLabel} \u00B7 {modeLabel} \u00B7 {summary.AspectRatioText}");
 
         ImGui.TextColored(BazookaLensTheme.MutedText, outputText);
+        if (ImGui.IsItemHovered())
+        {
+            var ext = summary.ImageFormat switch
+            {
+                CaptureImageFormat.Jpeg => ".jpg",
+                CaptureImageFormat.Bmp => ".bmp",
+                _ => ".png",
+            };
+            var previewContext = new CapturePathContext(
+                Region: summary.RegionEnabled ? summary.EffectiveSourceRegion : null,
+                OutputWidth: summary.OutputWidth,
+                OutputHeight: summary.OutputHeight,
+                Scale: summary.Scale,
+                ZoneName: this.activeZoneNameProvider?.Invoke(),
+                PresetName: this.activePresetNameProvider?.Invoke(),
+                Timestamp: DateTimeOffset.Now);
+            var nextNamePreview = CapturePathTemplate.RenderPreview(
+                this.configuration.FileNameTemplate,
+                this.configuration.UseDateSubfolder,
+                ext,
+                previewContext);
+            ImGui.SetTooltip($"Next file: {nextNamePreview}");
+        }
 
         if (summary.BlockingError is { } blockingError)
         {
             ImGui.SameLine();
             DrawInlineAlertBadge("! Limit##OutputBlockingBadge", BazookaLensTheme.ErrorText, blockingError, uiScale);
         }
+        else if (summary.TargetCapNotice is { } targetCapNotice)
+        {
+            ImGui.SameLine();
+            DrawInlineAlertBadge("! Capped##OutputCapBadge", BazookaLensTheme.WarningText, targetCapNotice, uiScale);
+        }
         else if (summary.SizeWarning is { } sizeWarning)
         {
             ImGui.SameLine();
             DrawInlineAlertBadge("! Warn##OutputWarningBadge", BazookaLensTheme.WarningText, sizeWarning, uiScale);
         }
+    }
+
+    private void DrawProfileRow(int viewportWidth, int viewportHeight, float uiScale, ref bool textInputActive)
+    {
+        var activeProfile = CaptureProfile.FindById(this.configuration.Profiles, this.configuration.ActiveProfileId);
+        var previewLabel = activeProfile is null
+            ? "None (Manual)"
+            : FormatProfileComboLabel(activeProfile);
+
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextColored(BazookaLensTheme.SectionTitleText, "PROFILE");
+        ImGui.SameLine();
+
+        var comboWidth = MathF.Max(
+            BazookaLensTheme.Scaled(120f, uiScale),
+            ImGui.GetContentRegionAvail().X - BazookaLensTheme.Scaled(122f, uiScale));
+        ImGui.SetNextItemWidth(comboWidth);
+        if (ImGui.BeginCombo("##MainProfileCombo", previewLabel))
+        {
+            var isManual = activeProfile is null;
+            if (ImGui.Selectable("None (Manual)##Profile_None", isManual))
+            {
+                this.configuration.ActiveProfileId = null;
+                this.configuration.Save();
+            }
+
+            if (isManual)
+                ImGui.SetItemDefaultFocus();
+
+            foreach (var profile in this.configuration.Profiles)
+            {
+                var isSelected = activeProfile is not null && string.Equals(activeProfile.Id, profile.Id, StringComparison.Ordinal);
+                if (ImGui.Selectable($"{FormatProfileComboLabel(profile)}##Profile_{profile.Id}", isSelected))
+                {
+                    profile.ApplyToConfiguration(this.configuration, viewportWidth, viewportHeight);
+                    this.configuration.Save();
+                    this.draftState.SyncAllFromConfiguration(this.configuration, this.captureUiState);
+                    this.outputActions.SetFeedback($"Applied profile '{profile.Name}'.", isError: false);
+                }
+
+                if (isSelected)
+                    ImGui.SetItemDefaultFocus();
+            }
+
+            ImGui.EndCombo();
+        }
+
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Switch shot profile (or use /blens shoot @<name> / /blens profile <name>).");
+
+        ImGui.SameLine();
+        ImGui.BeginDisabled(activeProfile is null);
+        if (ImGui.Button("Save##ProfileSave") && activeProfile is not null)
+        {
+            activeProfile.UpdateFromConfiguration(this.configuration, viewportWidth, viewportHeight);
+            this.configuration.Save();
+            this.outputActions.SetFeedback($"Saved current settings to '{activeProfile.Name}'.", isError: false);
+        }
+
+        ImGui.EndDisabled();
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            ImGui.SetTooltip(activeProfile is null ? "Select a profile first to overwrite it." : $"Save current settings into '{activeProfile.Name}'.");
+
+        ImGui.SameLine();
+        if (ImGui.Button("+##ProfileNew"))
+        {
+            this.draftState.NewProfileNameDraft = CaptureProfile.GenerateUniqueName(this.configuration.Profiles, "Profile");
+            ImGui.OpenPopup("##NewProfilePopup");
+        }
+
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Create a new shot profile from current settings.");
+
+        ImGui.SameLine();
+        ImGui.BeginDisabled(activeProfile is null);
+        if (ImGui.Button("Del##ProfileDelete") && activeProfile is not null)
+            ImGui.OpenPopup("##DeleteProfilePopup");
+        ImGui.EndDisabled();
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            ImGui.SetTooltip(activeProfile is null ? "Select a profile to delete." : $"Delete '{activeProfile.Name}'.");
+
+        if (ImGui.BeginPopup("##NewProfilePopup"))
+        {
+            ImGui.TextUnformatted("New Shot Profile");
+            ImGui.SetNextItemWidth(BazookaLensTheme.Scaled(200f, uiScale));
+            var nameDraft = this.draftState.NewProfileNameDraft;
+            var enterPressed = ImGui.InputText(
+                "##NewProfileNameInput",
+                ref nameDraft,
+                CaptureProfile.MaxNameLength,
+                ImGuiInputTextFlags.EnterReturnsTrue);
+            this.draftState.NewProfileNameDraft = nameDraft;
+            textInputActive |= ImGui.IsItemActive();
+
+            var createClicked = ImGui.Button("Create##NewProfileConfirm") || enterPressed;
+            ImGui.SameLine();
+            if (ImGui.Button("Cancel##NewProfileCancel"))
+                ImGui.CloseCurrentPopup();
+
+            if (createClicked)
+            {
+                var uniqueName = CaptureProfile.GenerateUniqueName(
+                    this.configuration.Profiles,
+                    this.draftState.NewProfileNameDraft);
+                var created = CaptureProfile.CreateFromConfiguration(
+                    this.configuration,
+                    uniqueName,
+                    viewportWidth,
+                    viewportHeight);
+                this.configuration.Profiles.Add(created);
+                this.configuration.ActiveProfileId = created.Id;
+                this.configuration.Save();
+                this.outputActions.SetFeedback($"Created profile '{created.Name}'.", isError: false);
+                ImGui.CloseCurrentPopup();
+            }
+
+            ImGui.EndPopup();
+        }
+
+        if (activeProfile is not null && ImGui.BeginPopup("##DeleteProfilePopup"))
+        {
+            ImGui.TextUnformatted($"Delete profile '{activeProfile.Name}'?");
+            if (ImGui.Button("Delete##DeleteProfileConfirm"))
+            {
+                var deletedName = activeProfile.Name;
+                this.configuration.Profiles.RemoveAll(p => string.Equals(p.Id, activeProfile.Id, StringComparison.Ordinal));
+                this.configuration.ActiveProfileId = null;
+                this.configuration.Save();
+                this.outputActions.SetFeedback($"Deleted profile '{deletedName}'.", isError: false);
+                ImGui.CloseCurrentPopup();
+            }
+
+            ImGui.SameLine();
+            if (ImGui.Button("Cancel##DeleteProfileCancel"))
+                ImGui.CloseCurrentPopup();
+
+            ImGui.EndPopup();
+        }
+    }
+
+    private void DrawWaitAndTimerSection(float uiScale)
+    {
+        ScaleSectionRenderer.DrawSectionHeader("WAIT & TIMER");
+
+        var waitIndex = Array.IndexOf(RegionAndGuidesSectionRenderer.WaitPolicies, this.configuration.WaitPolicy);
+        if (waitIndex < 0)
+            waitIndex = 1;
+
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted("Wait");
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(BazookaLensTheme.Scaled(92f, uiScale));
+        if (ImGui.Combo("##MainWaitPolicy", ref waitIndex, RegionAndGuidesSectionRenderer.WaitPolicyLabels, RegionAndGuidesSectionRenderer.WaitPolicyLabels.Length))
+        {
+            this.configuration.WaitPolicy = RegionAndGuidesSectionRenderer.WaitPolicies[waitIndex];
+            this.configuration.Save();
+        }
+
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.SetTooltip(
+                "Fast: minimal frames for stateless/quick captures. Auto (default): balanced per-shader wait. Long: extra settle frames for heavy temporal or DOF presets.");
+        }
+
+        ImGui.SameLine();
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted("Timer");
+        ImGui.SameLine();
+
+        var snappedTimer = CountdownController.SnapSeconds(this.configuration.CountdownSeconds);
+        var timerIndex = Array.IndexOf(CountdownController.Presets, snappedTimer);
+        if (timerIndex < 0)
+            timerIndex = 0;
+
+        ImGui.SetNextItemWidth(BazookaLensTheme.Scaled(76f, uiScale));
+        if (ImGui.Combo("##MainCountdownTimer", ref timerIndex, TimerLabels, TimerLabels.Length))
+        {
+            this.configuration.CountdownSeconds = CountdownController.Presets[timerIndex];
+            this.configuration.Save();
+        }
+
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Self-timer delay (Off / 3s / 5s / 10s) before capture starts. Cancel anytime with zero display resize.");
+    }
+
+    internal static string FormatProfileComboLabel(CaptureProfile profile)
+    {
+        var sizeTag = profile.SizeMode == CaptureSizeMode.TargetLongEdge
+            ? string.Create(CultureInfo.InvariantCulture, $"{profile.TargetLongEdge}px")
+            : string.Create(CultureInfo.InvariantCulture, $"{profile.Scale:0.##}x");
+        return $"{profile.Name} ({sizeTag})";
     }
 
     private static void DrawReShadeStatusBadge(ReShadeUiStatus status, float contentRight, float uiScale)

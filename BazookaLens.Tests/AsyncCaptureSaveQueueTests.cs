@@ -255,6 +255,54 @@ public sealed class AsyncCaptureSaveQueueTests : IDisposable
         Assert.Equal(2, callbackCalls);
     }
 
+    [Fact]
+    public async Task RawCompanionJob_FallbackMovesBothPrimaryAndRawAndReportsOutcomeFields()
+    {
+        var primaryDir = Path.Combine(this.tempDir, "primary-missing");
+        var fallbackDir = Path.Combine(this.tempDir, "fallback-raw");
+        var seenJobs = new List<CaptureSaveJob>();
+
+        using var queue = new AsyncCaptureSaveQueue(
+            (CaptureSaveJob job, CancellationToken _) =>
+            {
+                seenJobs.Add(job);
+                if (seenJobs.Count == 1)
+                    throw new IOException("Primary path unavailable");
+
+                var thumb = new ThumbnailImage(320, 180, new byte[320 * 180 * 4]);
+                return Task.FromResult(new CaptureSaveOutcome(
+                    job.PreparedSave.OutputPath,
+                    job.RawOutputPath,
+                    FileSizeBytes: 123456,
+                    Thumbnail: thumb));
+            },
+            () => fallbackDir);
+
+        var rawFrame = new RawImageFrame(2, 2, 8, 87, new byte[16]);
+        var primaryPath = Path.Combine(primaryDir, "scene.png");
+        var job = CreateJob(primaryPath) with
+        {
+            RawFrame = rawFrame,
+            RawOutputPath = CapturePathService.CreateRawCompanionPath(primaryPath),
+            PresetName = "Studio.ini",
+        };
+
+        Assert.True(queue.TryEnqueue(job, out var task));
+        var completion = await task!.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(completion.Succeeded);
+        Assert.True(completion.UsedFallbackDirectory);
+        Assert.Equal(Path.Combine(fallbackDir, "scene.png"), completion.OutputPath);
+        Assert.Equal(Path.Combine(fallbackDir, "scene_raw.png"), completion.RawOutputPath);
+        Assert.Equal(CaptureImageFormat.Png, completion.Format);
+        Assert.Equal(123456, completion.FileSizeBytes);
+        Assert.Equal("Studio.ini", completion.PresetName);
+        Assert.NotNull(completion.Thumbnail);
+        Assert.Equal(320, completion.Thumbnail!.Width);
+        Assert.Equal(2, seenJobs.Count);
+        Assert.Equal(Path.Combine(fallbackDir, "scene_raw.png"), seenJobs[1].RawOutputPath);
+    }
+
     private static CaptureSaveJob CreateJob(string outputPath)
     {
         var frame = new RawImageFrame(2, 2, 8, 87, new byte[16]);

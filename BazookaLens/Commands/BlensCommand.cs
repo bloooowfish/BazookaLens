@@ -10,6 +10,7 @@ internal enum BlensCommand
     ResizeProbe,
     Capture,
     Shoot,
+    Profile,
     OpenFolder,
     RestoreUi,
     RestoreDisplay,

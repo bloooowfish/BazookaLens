@@ -36,6 +36,7 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
     private readonly Func<Guid, ImTextureID?>? toastThumbnailProvider;
     private readonly Func<bool>? isReShadeActiveProvider;
     private readonly Func<bool> reducedMotionProvider;
+    private readonly CountdownController? countdownController;
 
     public CaptureFeedbackOverlayWindow(
         CaptureProgressState progressState,
@@ -47,7 +48,8 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
         Func<bool>? showToastThumbnailProvider = null,
         Func<Guid, ImTextureID?>? toastThumbnailProvider = null,
         Func<bool>? isReShadeActiveProvider = null,
-        Func<bool>? reducedMotionProvider = null)
+        Func<bool>? reducedMotionProvider = null,
+        CountdownController? countdownController = null)
         : base(
             "Bazooka Lens Capture Feedback###BazookaLensCaptureFeedback",
             ImGuiWindowFlags.NoDecoration |
@@ -73,6 +75,7 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
         this.toastThumbnailProvider = toastThumbnailProvider;
         this.isReShadeActiveProvider = isReShadeActiveProvider;
         this.reducedMotionProvider = reducedMotionProvider ?? ReadShouldUseReducedMotion;
+        this.countdownController = countdownController;
 
         this.ShowCloseButton = false;
         this.RespectCloseHotkey = false;
@@ -94,7 +97,7 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
 
         var now = DateTimeOffset.UtcNow;
         var reducedMotion = this.reducedMotionProvider();
-        if (this.showProgressHud() && this.progressState.IsActive)
+        if (this.showProgressHud() && (this.progressState.IsActive || this.countdownController is { IsActive: true }))
             return true;
 
         if (this.showShutterFlash() && ComputeShutterFlashAlpha(this.progressState.LastShutterFlashUtc, now, reducedMotion) > 0f)
@@ -154,6 +157,26 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
                 viewModel,
                 fontWindowScale,
                 geometryScale,
+                reducedMotion);
+            return;
+        }
+
+        if (!snapshot.IsActive && this.showProgressHud() && this.countdownController is { IsActive: true } countdown)
+        {
+            var cancelHint = FormatCancelHint(CaptureProgressStage.Idle, this.cancelShortcutLabelProvider?.Invoke());
+            var countdownViewModel = new CaptureProgressViewModel(
+                Steps: Array.Empty<CaptureProgressStep>(),
+                Headline: FormatCountdownHeadline(countdown.RemainingSecondsCeil),
+                Subtext: null,
+                CancelHint: cancelHint,
+                DeterminateProgress: countdown.ProgressFraction);
+            DrawProgressHud(
+                drawList,
+                viewportPos,
+                viewportSize,
+                countdownViewModel,
+                fontWindowScale: 1f,
+                geometryScale: globalScale,
                 reducedMotion);
             return;
         }
@@ -249,6 +272,12 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
     internal static string? FormatCancelHint(CaptureProgressStage stage, string? shortcutLabel)
     {
         return CaptureProgressStepper.FormatCancelHint(stage, shortcutLabel);
+    }
+
+    internal static string FormatCountdownHeadline(int remainingSecondsCeil)
+    {
+        var secs = Math.Max(1, remainingSecondsCeil);
+        return $"Capturing in {secs}s...";
     }
 
     private static bool ReadShouldUseReducedMotion()

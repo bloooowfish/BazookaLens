@@ -325,4 +325,48 @@ public sealed class CaptureFeedbackOverlayTests
         Assert.True(window.DrawConditions());
         Assert.Equal(historyId, state.ActiveToast!.HistoryEntryId);
     }
+
+    [Fact]
+    public async Task DrawConditionsShowsCountdownPillWhileCountdownIsActive()
+    {
+        var state = new CaptureProgressState();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var countdown = new CountdownController(
+            delayAsync: async (_, ct) =>
+            {
+                started.TrySetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            });
+
+        using var shownWindow = new CaptureFeedbackOverlayWindow(
+            state,
+            () => true,
+            () => false,
+            () => false,
+            reducedMotionProvider: () => false,
+            countdownController: countdown);
+        using var hiddenWindow = new CaptureFeedbackOverlayWindow(
+            state,
+            () => false,
+            () => false,
+            () => false,
+            reducedMotionProvider: () => false,
+            countdownController: countdown);
+
+        Assert.False(shownWindow.DrawConditions());
+        Assert.Equal("Capturing in 3s...", CaptureFeedbackOverlayWindow.FormatCountdownHeadline(3));
+        Assert.Equal("Capturing in 1s...", CaptureFeedbackOverlayWindow.FormatCountdownHeadline(0));
+
+        var runTask = countdown.RunAsync(3, CancellationToken.None, CancellationToken.None);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(shownWindow.DrawConditions());
+        Assert.False(hiddenWindow.DrawConditions());
+
+        state.SetHideHudForCleanCapture(true);
+        Assert.False(shownWindow.DrawConditions());
+
+        countdown.Cancel();
+        Assert.False(await runTask);
+    }
 }

@@ -245,4 +245,63 @@ public sealed class CaptureDraftStateTests
         Assert.Equal(38f, BazookaLensTheme.Scaled(BazookaLensTheme.FooterHeight, 0.1f), precision: 4);
         Assert.Equal(new Vector2(150f, 75f), BazookaLensTheme.Scaled(new Vector2(100f, 50f), 1.5f));
     }
+
+    [Fact]
+    public void TargetLongEdgeAndFileNameTemplateDraftsCommitResetAndSyncAllFromProfile()
+    {
+        var config = new Configuration { SaveDirectory = Path.GetTempPath() };
+        var pathService = new CapturePathService(() => config.SaveDirectory);
+        var uiState = new CaptureUiState();
+        var draft = new CaptureDraftState(config, pathService);
+        var saveCount = 0;
+
+        draft.TargetLongEdgeDraft = 99999;
+        draft.MarkTargetLongEdgeEdited();
+        draft.CommitTargetLongEdgeDraft(config, () => saveCount++);
+        Assert.Equal(8192, config.TargetLongEdge);
+        Assert.Equal(8192, draft.TargetLongEdgeDraft);
+        Assert.False(draft.IsTargetLongEdgeDraftDirty);
+
+        draft.FileNameTemplateDraft = "  {date}_{zone}_{w}x{h}  ";
+        draft.MarkFileNameTemplateEdited();
+        draft.CommitFileNameTemplateDraft(config, () => saveCount++);
+        Assert.Equal("{date}_{zone}_{w}x{h}", config.FileNameTemplate);
+        Assert.Equal("{date}_{zone}_{w}x{h}", draft.FileNameTemplateDraft);
+        Assert.False(draft.IsFileNameTemplateDraftDirty);
+
+        draft.ResetFileNameTemplate(config, () => saveCount++);
+        Assert.Equal(CapturePathTemplate.DefaultTemplate, config.FileNameTemplate);
+        Assert.Equal(3, saveCount);
+
+        // SyncAllFromConfiguration updates all drafts after applying a profile.
+        config.Scale = 1.75;
+        config.TargetLongEdge = 5120;
+        config.Region = new CaptureRegion(100, 200, 600, 500);
+        config.GridRows = 6;
+        config.GridColumns = 8;
+        draft.SyncAllFromConfiguration(config, uiState);
+
+        Assert.Equal("1.75", draft.CustomScaleText);
+        Assert.Equal(5120, draft.TargetLongEdgeDraft);
+        Assert.Equal(100, draft.RegionDraftX);
+        Assert.Equal(6, draft.GridRowsDraft);
+        Assert.Equal(8, draft.GridColumnsDraft);
+    }
+
+    [Fact]
+    public void MiniViewfinderStateTransitionsIntoAndOutOfCountdownDisplayMode()
+    {
+        var state = new MiniViewfinderState();
+        var t0 = new DateTimeOffset(2026, 12, 30, 12, 0, 0, TimeSpan.Zero);
+
+        Assert.Equal(
+            MiniBarDisplayMode.Countdown,
+            state.Update(latestResult: null, isCapturing: true, isCountdownActive: true, t0));
+        Assert.Equal(MiniBarDisplayMode.Countdown, state.DisplayMode);
+
+        Assert.Equal(
+            MiniBarDisplayMode.Idle,
+            state.Update(latestResult: null, isCapturing: false, isCountdownActive: false, t0.AddSeconds(1)));
+        Assert.Equal(MiniBarDisplayMode.Idle, state.DisplayMode);
+    }
 }

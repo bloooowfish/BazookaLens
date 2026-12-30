@@ -436,7 +436,8 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
         Action<ReShadeReadinessSnapshot>? onReadinessUpdated = null,
         Action<bool>? onCleanCaptureGateChanged = null,
         Action<string?>? onPresetPathChanged = null,
-        ReShadeWaitPolicy waitPolicy = ReShadeWaitPolicy.Auto)
+        ReShadeWaitPolicy waitPolicy = ReShadeWaitPolicy.Auto,
+        bool capturePreEffectsRaw = false)
     {
         var request = new ReShadePostEffectsCaptureRequest(
             region,
@@ -448,7 +449,8 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
             cleanCaptureFrames,
             onReadinessUpdated,
             onCleanCaptureGateChanged,
-            waitPolicy);
+            waitPolicy,
+            capturePreEffectsRaw);
         lock (this.gate)
         {
             if (!this.active)
@@ -460,14 +462,15 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
         }
 
         PluginServices.Log.Information(
-            "ReShade post-effects capture request armed: Region={Region}, ExpectedTexture={ExpectedTexture}",
+            "ReShade post-effects capture request armed: Region={Region}, ExpectedTexture={ExpectedTexture}, SaveRawCopy={SaveRawCopy}",
             region?.ToString() ?? "<full>",
-            expectedTexture?.ToString() ?? "<any>");
+            expectedTexture?.ToString() ?? "<any>",
+            capturePreEffectsRaw);
 
         return request;
     }
 
-    public Task<D3D11ShaderResourceTextureWrap> WaitForPostEffectsCaptureAsync(
+    public Task<ReShadeCapturedFrames> WaitForPostEffectsCaptureAsync(
         ReShadePostEffectsCaptureRequest request,
         TimeSpan timeout,
         CancellationToken cancellationToken)
@@ -478,7 +481,7 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
             request.ExpectedTexture?.ToString() ?? "<any>",
             timeout.TotalMilliseconds);
 
-        return request.WaitAsync(timeout, cancellationToken, () => this.ClearPendingPostEffectsCaptureRequest(request));
+        return request.WaitFramesAsync(timeout, cancellationToken, () => this.ClearPendingPostEffectsCaptureRequest(request));
     }
 
     public void CancelPostEffectsCapture(ReShadePostEffectsCaptureRequest request)
@@ -575,7 +578,7 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
         this.initEffectRuntimeCallback = runtime => this.RecordEvent(ReShadeObservedEvent.InitEffectRuntime, runtime);
         this.reloadedEffectsCallback = runtime => this.RecordEvent(ReShadeObservedEvent.ReShadeReloadedEffects, runtime);
         this.beginEffectsCallback = (runtime, commandList, rtv, rtvSrgb) =>
-            this.RecordEvent(ReShadeObservedEvent.ReShadeBeginEffects, runtime, $"CommandList={FormatPointer(commandList)}, Rtv=0x{rtv:X}, RtvSrgb=0x{rtvSrgb:X}");
+            this.RecordBeginEffectsEvent(runtime, commandList, rtv, rtvSrgb);
         this.finishEffectsCallback = (runtime, commandList, rtv, rtvSrgb) =>
             this.RecordFinishEffectsEvent(runtime, commandList, rtv, rtvSrgb);
         this.setCurrentPresetPathCallback = this.OnSetCurrentPresetPath;
@@ -816,6 +819,58 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
         }
 
         this.RecordEvent(ReShadeObservedEvent.ReShadeSetCurrentPresetPath, runtime, $"PresetPath={logPresetPath}");
+    }
+
+    private void RecordBeginEffectsEvent(nint runtime, nint commandList, ulong rtv, ulong rtvSrgb)
+    {
+        this.RecordEvent(
+            ReShadeObservedEvent.ReShadeBeginEffects,
+            runtime,
+            $"CommandList={FormatPointer(commandList)}, Rtv=0x{rtv:X}, RtvSrgb=0x{rtvSrgb:X}");
+
+        this.TryStagePreEffectsRawCapture(runtime, rtv, rtvSrgb);
+    }
+
+    private void TryStagePreEffectsRawCapture(nint runtime, ulong rtv, ulong rtvSrgb)
+    {
+        try
+        {
+            var request = Volatile.Read(ref this.pendingPostEffectsCaptureRequest);
+            if (request is null || !request.ShouldCopyPreEffectsFrame)
+                return;
+
+            if (rtv == 0 && rtvSrgb == 0)
+                return;
+
+            if (this.dofRuntimeApiSupported && !ReShadeRuntimeDofReader.MatchesWindow(runtime, request.ExpectedWindow))
+                return;
+
+            var primaryRtv = rtv != 0 ? rtv : rtvSrgb;
+            var fallbackRtv = rtv != 0 ? rtvSrgb : 0UL;
+            var dimensions = ReShadePostEffectsTextureCopier.GetDimensions(primaryRtv);
+            if (request.ExpectedTexture is { } expected && !expected.Matches(dimensions.Width, dimensions.Height))
+                return;
+
+            var copied = this.CopyPostEffectsTexture(primaryRtv, fallbackRtv, request.Region, request.ExpectedTexture, out _);
+            if (copied is null)
+                return;
+
+            D3D11ShaderResourceTextureWrap? rawTexture = copied.Value.Texture;
+            try
+            {
+                request.StagePreEffectsCandidate(runtime, rawTexture);
+                rawTexture = null; // Ownership transferred to request (or disposed by request).
+            }
+            finally
+            {
+                rawTexture?.Dispose();
+            }
+        }
+        catch (Exception ex)
+        {
+            // Never allow an exception to escape a native ReShade callback.
+            PluginServices.Log?.Warning(ex, "ReShade begin_effects raw copy staging failed.");
+        }
     }
 
     private void RecordFinishEffectsEvent(nint runtime, nint commandList, ulong rtv, ulong rtvSrgb)

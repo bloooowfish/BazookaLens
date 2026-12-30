@@ -1,6 +1,8 @@
 using System;
 using System.Buffers.Binary;
+using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using System.Threading;
 
 using BazookaLens.Capture;
@@ -404,6 +406,246 @@ public sealed class WicImageWriterTests : IDisposable
     {
         var sharePath = ViewportCaptureService.CreateShareJpgPath(@"C:\Shots\bazooka-lens-0001.png");
         Assert.Equal(@"C:\Shots\bazooka-lens-0001_share.jpg", sharePath);
+    }
+
+    [Fact]
+    public void SaveFrame_PngWithMetadata_WritesReadableItxtChunksWithUnicodeAndPreservesPixels()
+    {
+        var frame = CreateGradientBgraFrame(width: 16, height: 12);
+        var path = Path.Combine(this.tempDir, "with-metadata.png");
+        var metadata = new CaptureMetadataPayload(
+            Scale: 2.5,
+            SourceWidth: 1920,
+            SourceHeight: 1080,
+            OutputWidth: 4800,
+            OutputHeight: 2700,
+            PresetName: @"C:\Users\SecretOwner\ReShade\StudioSoft.ini",
+            ZoneName: "그리다니아 신시가지 / グリダニア",
+            CaptureSource: "ReShadeFinishEffects",
+            CapturedAtUtc: new DateTimeOffset(2026, 12, 30, 12, 34, 56, TimeSpan.Zero));
+
+        WicImageWriter.SaveFrame(frame, CaptureImageFormat.Png, path, metadata: metadata);
+
+        var pngBytes = File.ReadAllBytes(path);
+        AssertPngHeader(pngBytes, 16, 12, expectedBitDepth: 8, expectedColorType: 2);
+
+        var chunkTypes = ReadPngChunkTypes(pngBytes);
+        Assert.Contains("iTXt", chunkTypes);
+        Assert.DoesNotContain("SecretOwner", Encoding.UTF8.GetString(pngBytes), StringComparison.Ordinal);
+
+        var readBack = WicImageWriter.ReadPngTextMetadata(path);
+        Assert.Equal("Bazooka Lens", readBack["Software"]);
+        Assert.Equal("2.5x", readBack["Scale"]);
+        Assert.Equal("1920x1080", readBack["SourceResolution"]);
+        Assert.Equal("4800x2700", readBack["OutputResolution"]);
+        Assert.Equal("ReShadeFinishEffects", readBack["CaptureSource"]);
+        Assert.Equal("2026-12-30T12:34:56Z", readBack["CapturedAtUtc"]);
+        Assert.Equal("StudioSoft.ini", readBack["ReShadePreset"]);
+        Assert.Equal("그리다니아 신시가지 / グリダニア", readBack["Zone"]);
+
+        var (decodedW, decodedH, _, bgr24) = WicImageWriter.DecodeToBgr24(path);
+        Assert.Equal(16, decodedW);
+        Assert.Equal(12, decodedH);
+        Assert.Equal(frame.Bytes[0], bgr24[0]);
+        Assert.Equal(frame.Bytes[1], bgr24[1]);
+        Assert.Equal(frame.Bytes[2], bgr24[2]);
+    }
+
+    [Fact]
+    public void SaveFrame_PngWithNullMetadata_WritesZeroTextChunks()
+    {
+        var frame = CreateGradientBgraFrame(width: 8, height: 8);
+        var path = Path.Combine(this.tempDir, "no-metadata.png");
+
+        WicImageWriter.SaveFrame(frame, CaptureImageFormat.Png, path, metadata: null);
+
+        var chunkTypes = ReadPngChunkTypes(File.ReadAllBytes(path));
+        Assert.DoesNotContain("iTXt", chunkTypes);
+        Assert.DoesNotContain("tEXt", chunkTypes);
+        Assert.Empty(WicImageWriter.ReadPngTextMetadata(path));
+    }
+
+    [Fact]
+    public void SaveFrame_JpegWithMetadata_WritesReadableCommentAndNullMetadataWritesNoComment()
+    {
+        var frame = CreateGradientBgraFrame(width: 32, height: 24);
+        var withMetaPath = Path.Combine(this.tempDir, "with-metadata.jpg");
+        var noMetaPath = Path.Combine(this.tempDir, "no-metadata.jpg");
+        var metadata = new CaptureMetadataPayload(
+            Scale: 2.0,
+            SourceWidth: 2560,
+            SourceHeight: 1440,
+            OutputWidth: 5120,
+            OutputHeight: 2880,
+            PresetName: @"D:\SecretFolder\WarmFilm.ini",
+            ZoneName: "Limsa Lominsa",
+            CaptureSource: "ReShadeFinishEffects",
+            CapturedAtUtc: new DateTimeOffset(2026, 12, 30, 8, 15, 0, TimeSpan.Zero));
+
+        WicImageWriter.SaveFrame(frame, CaptureImageFormat.Jpeg, withMetaPath, jpegQuality: 92, metadata: metadata);
+        WicImageWriter.SaveFrame(frame, CaptureImageFormat.Jpeg, noMetaPath, jpegQuality: 92, metadata: null);
+
+        var withMetaBytes = File.ReadAllBytes(withMetaPath);
+        var noMetaBytes = File.ReadAllBytes(noMetaPath);
+
+        AssertJpegSof0With444Subsampling(withMetaBytes, 32, 24);
+        Assert.True(HasJpegCommentMarker(withMetaBytes));
+        Assert.False(HasJpegCommentMarker(noMetaBytes));
+
+        var comment = WicImageWriter.ReadJpegComment(withMetaPath);
+        Assert.Equal(metadata.ToJpegComment(), comment);
+        Assert.DoesNotContain("SecretFolder", comment!, StringComparison.Ordinal);
+        Assert.Null(WicImageWriter.ReadJpegComment(noMetaPath));
+    }
+
+    [Fact]
+    public void SaveFrame_BmpWithMetadata_SucceedsWithoutError()
+    {
+        var frame = CreateGradientBgraFrame(width: 8, height: 6);
+        var path = Path.Combine(this.tempDir, "with-metadata.bmp");
+        var metadata = new CaptureMetadataPayload(
+            1.0, 8, 6, 8, 6, null, "Gridania", "Viewport", DateTimeOffset.UtcNow);
+
+        WicImageWriter.SaveFrame(frame, CaptureImageFormat.Bmp, path, metadata: metadata);
+
+        var (w, h, _, _) = WicImageWriter.DecodeToBgr24(path);
+        Assert.Equal(8, w);
+        Assert.Equal(6, h);
+    }
+
+    [Fact]
+    public void CreateThumbnailRgba_DownscalesPreservingAspectWithoutUpscalingOrAlphaDarkening()
+    {
+        // Landscape 1280x720 -> 320x180
+        var landscape = CreateSolidFrame(1280, 720, (int)DXGI_FORMAT.DXGI_FORMAT_B8G8R8A8_UNORM, r: 220, g: 140, b: 40, a: 0);
+        var thumbLandscape = WicImageWriter.CreateThumbnailRgba(landscape, maxWidth: 320);
+        Assert.Equal(320, thumbLandscape.Width);
+        Assert.Equal(180, thumbLandscape.Height);
+        Assert.Equal(320 * 180 * 4, thumbLandscape.RgbaBytes.Length);
+        // Center pixel must remain bright (not darkened by A=0) with exact RGBA byte order and A=255.
+        var centerOffset = ((90 * 320) + 160) * 4;
+        Assert.InRange(thumbLandscape.RgbaBytes[centerOffset], (byte)218, (byte)222);     // R
+        Assert.InRange(thumbLandscape.RgbaBytes[centerOffset + 1], (byte)138, (byte)142); // G
+        Assert.InRange(thumbLandscape.RgbaBytes[centerOffset + 2], (byte)38, (byte)42);   // B
+        Assert.Equal(255, thumbLandscape.RgbaBytes[centerOffset + 3]);                    // A
+
+        // Portrait 720x1280 -> 180x320 (RGBA8 with A=0)
+        var portrait = CreateSolidFrame(720, 1280, (int)DXGI_FORMAT.DXGI_FORMAT_R8G8B8A8_UNORM, r: 30, g: 210, b: 245, a: 0);
+        var thumbPortrait = WicImageWriter.CreateThumbnailRgba(portrait, maxWidth: 320);
+        Assert.Equal(180, thumbPortrait.Width);
+        Assert.Equal(320, thumbPortrait.Height);
+        var portraitCenter = ((160 * 180) + 90) * 4;
+        Assert.InRange(thumbPortrait.RgbaBytes[portraitCenter], (byte)28, (byte)32);
+        Assert.InRange(thumbPortrait.RgbaBytes[portraitCenter + 1], (byte)208, (byte)212);
+        Assert.InRange(thumbPortrait.RgbaBytes[portraitCenter + 2], (byte)243, (byte)247);
+        Assert.Equal(255, thumbPortrait.RgbaBytes[portraitCenter + 3]);
+
+        // Small image 200x100 -> 200x100 (no upscaling)
+        var small = CreateSolidFrame(200, 100, (int)DXGI_FORMAT.DXGI_FORMAT_B8G8R8A8_UNORM, r: 100, g: 150, b: 200, a: 0);
+        var thumbSmall = WicImageWriter.CreateThumbnailRgba(small, maxWidth: 320);
+        Assert.Equal(200, thumbSmall.Width);
+        Assert.Equal(100, thumbSmall.Height);
+        Assert.Equal(100, thumbSmall.RgbaBytes[0]);
+        Assert.Equal(150, thumbSmall.RgbaBytes[1]);
+        Assert.Equal(200, thumbSmall.RgbaBytes[2]);
+        Assert.Equal(255, thumbSmall.RgbaBytes[3]);
+    }
+
+    [Fact]
+    public void DecodeToRgba_DecodesPngJpegAndBmpToOpaqueRgba()
+    {
+        var solid = CreateSolidFrame(12, 8, (int)DXGI_FORMAT.DXGI_FORMAT_B8G8R8A8_UNORM, r: 240, g: 80, b: 30, a: 0);
+        var pngPath = Path.Combine(this.tempDir, "loupe.png");
+        var jpgPath = Path.Combine(this.tempDir, "loupe.jpg");
+        var bmpPath = Path.Combine(this.tempDir, "loupe.bmp");
+
+        WicImageWriter.SaveFrame(solid, CaptureImageFormat.Png, pngPath);
+        WicImageWriter.SaveFrame(solid, CaptureImageFormat.Jpeg, jpgPath, jpegQuality: 98);
+        WicImageWriter.SaveFrame(solid, CaptureImageFormat.Bmp, bmpPath);
+
+        foreach (var file in new[] { pngPath, jpgPath, bmpPath })
+        {
+            var decoded = WicImageWriter.DecodeToRgba(file);
+            Assert.Equal(12, decoded.Width);
+            Assert.Equal(8, decoded.Height);
+            Assert.Equal(12 * 8 * 4, decoded.RgbaBytes.Length);
+            Assert.InRange(decoded.RgbaBytes[0], (byte)235, (byte)245);
+            Assert.InRange(decoded.RgbaBytes[1], (byte)75, (byte)85);
+            Assert.InRange(decoded.RgbaBytes[2], (byte)25, (byte)35);
+            Assert.Equal(255, decoded.RgbaBytes[3]);
+        }
+    }
+
+    private static RawImageFrame CreateSolidFrame(int width, int height, int dxgiFormat, byte r, byte g, byte b, byte a)
+    {
+        var pitch = width * 4;
+        var bytes = new byte[pitch * height];
+        var isRgba = dxgiFormat is (int)DXGI_FORMAT.DXGI_FORMAT_R8G8B8A8_UNORM or (int)DXGI_FORMAT.DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                var offset = (y * pitch) + (x * 4);
+                if (isRgba)
+                {
+                    bytes[offset] = r;
+                    bytes[offset + 1] = g;
+                    bytes[offset + 2] = b;
+                    bytes[offset + 3] = a;
+                }
+                else
+                {
+                    bytes[offset] = b;
+                    bytes[offset + 1] = g;
+                    bytes[offset + 2] = r;
+                    bytes[offset + 3] = a;
+                }
+            }
+        }
+
+        return new RawImageFrame(width, height, pitch, dxgiFormat, bytes);
+    }
+
+    private static List<string> ReadPngChunkTypes(byte[] png)
+    {
+        var types = new List<string>();
+        var offset = 8; // skip PNG signature
+        while (offset + 12 <= png.Length)
+        {
+            var length = BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(offset, 4));
+            var type = Encoding.ASCII.GetString(png, offset + 4, 4);
+            types.Add(type);
+            offset += 12 + length;
+            if (type == "IEND")
+                break;
+        }
+
+        return types;
+    }
+
+    private static bool HasJpegCommentMarker(byte[] jpeg)
+    {
+        var index = 2;
+        while (index + 4 < jpeg.Length)
+        {
+            while (index < jpeg.Length && jpeg[index] == 0xFF)
+                index++;
+            if (index >= jpeg.Length)
+                break;
+
+            var marker = jpeg[index++];
+            if (marker is 0xD9 or 0xDA)
+                break;
+            if (marker is >= 0xD0 and <= 0xD7 or 0x01)
+                continue;
+            if (marker == 0xFE) // COM marker
+                return true;
+
+            var segmentLength = BinaryPrimitives.ReadUInt16BigEndian(jpeg.AsSpan(index, 2));
+            index += segmentLength;
+        }
+
+        return false;
     }
 
     private static RawImageFrame CreateGradientBgraFrame(int width, int height)

@@ -33,7 +33,38 @@ internal sealed class ViewportCaptureService
     public PreparedCaptureSave PrepareSave(CaptureOptions options)
     {
         var encoder = this.encoderService.GetCurrentEncoder();
+        if (options.Region is { } region)
+        {
+            var context = new CapturePathContext(
+                region,
+                region.Width,
+                region.Height,
+                options.Scale,
+                options.ZoneName,
+                options.PresetName);
+            return new(this.pathService.CreateOutputPath(context, encoder.FileExtension), encoder);
+        }
+
         return new(this.pathService.CreateOutputPath(options.Region, encoder.FileExtension), encoder);
+    }
+
+    public PreparedCaptureSave PrepareSave(
+        CaptureOptions options,
+        int outputWidth,
+        int outputHeight,
+        CaptureImageFormat? formatOverride = null)
+    {
+        var encoder = formatOverride is { } fmt
+            ? ImageEncoderService.GetEncoder(fmt)
+            : this.encoderService.GetCurrentEncoder();
+        var context = new CapturePathContext(
+            options.Region,
+            outputWidth,
+            outputHeight,
+            options.Scale,
+            options.ZoneName,
+            options.PresetName);
+        return new(this.pathService.CreateOutputPath(context, encoder.FileExtension), encoder);
     }
 
     public async Task ValidateOptionsAsync(CaptureOptions options, CancellationToken cancellationToken = default)
@@ -119,7 +150,8 @@ internal sealed class ViewportCaptureService
         RawImageFrame frame,
         PreparedCaptureSave prepared,
         int jpegQuality = 92,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        CaptureMetadataPayload? metadata = null)
     {
         ArgumentNullException.ThrowIfNull(frame);
         ArgumentNullException.ThrowIfNull(prepared);
@@ -133,13 +165,15 @@ internal sealed class ViewportCaptureService
                     prepared.Encoder.Format,
                     prepared.OutputPath,
                     jpegQuality,
+                    metadata,
                     cancellationToken);
 
                 PluginServices.Log?.Information(
-                    "Raw capture frame saved: Format={Format}, Dimensions={Width}x{Height}, OutputPath={OutputPath}",
+                    "Raw capture frame saved: Format={Format}, Dimensions={Width}x{Height}, Metadata={HasMetadata}, OutputPath={OutputPath}",
                     prepared.Encoder.DisplayName,
                     frame.Width,
                     frame.Height,
+                    metadata is not null,
                     prepared.OutputPath);
 
                 return prepared.OutputPath;

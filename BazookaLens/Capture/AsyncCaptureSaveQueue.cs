@@ -15,7 +15,17 @@ internal sealed record CaptureSaveJob(
     int OutputWidth,
     int OutputHeight,
     int JpegQuality = 92,
-    bool AutoCopyFile = false);
+    bool AutoCopyFile = false,
+    RawImageFrame? RawFrame = null,
+    string? RawOutputPath = null,
+    CaptureMetadataPayload? Metadata = null,
+    string? PresetName = null);
+
+internal sealed record CaptureSaveOutcome(
+    string OutputPath,
+    string? RawOutputPath = null,
+    long FileSizeBytes = 0,
+    ThumbnailImage? Thumbnail = null);
 
 internal sealed record CaptureSaveCompletion(
     bool Succeeded,
@@ -25,7 +35,13 @@ internal sealed record CaptureSaveCompletion(
     string CaptureSource,
     int OutputWidth,
     int OutputHeight,
-    string? ErrorMessage = null);
+    string? ErrorMessage = null,
+    string? RawOutputPath = null,
+    CaptureImageFormat Format = CaptureImageFormat.Png,
+    long FileSizeBytes = 0,
+    string? PresetName = null,
+    DateTimeOffset? CapturedAtUtc = null,
+    ThumbnailImage? Thumbnail = null);
 
 internal sealed class AsyncCaptureSaveQueue : IDisposable
 {
@@ -33,7 +49,7 @@ internal sealed class AsyncCaptureSaveQueue : IDisposable
 
     private sealed record QueuedJob(CaptureSaveJob Job, TaskCompletionSource<CaptureSaveCompletion> Completion);
 
-    private readonly Func<CaptureSaveJob, CancellationToken, Task<string>> saveFunc;
+    private readonly Func<CaptureSaveJob, CancellationToken, Task<CaptureSaveOutcome>> saveFunc;
     private readonly Func<string> fallbackDirectoryProvider;
     private readonly Action<CaptureSaveCompletion>? onCompleted;
     private readonly object stateLock = new();
@@ -52,8 +68,19 @@ internal sealed class AsyncCaptureSaveQueue : IDisposable
         Func<CaptureSaveJob, CancellationToken, Task<string>> saveFunc,
         Func<string> fallbackDirectoryProvider,
         Action<CaptureSaveCompletion>? onCompleted = null)
+        : this(
+            WrapSimpleSaveFunc(saveFunc),
+            fallbackDirectoryProvider,
+            onCompleted)
     {
-        this.saveFunc = saveFunc ?? throw new ArgumentNullException(nameof(saveFunc));
+    }
+
+    public AsyncCaptureSaveQueue(
+        Func<CaptureSaveJob, CancellationToken, Task<CaptureSaveOutcome>> saveOutcomeFunc,
+        Func<string> fallbackDirectoryProvider,
+        Action<CaptureSaveCompletion>? onCompleted = null)
+    {
+        this.saveFunc = saveOutcomeFunc ?? throw new ArgumentNullException(nameof(saveOutcomeFunc));
         this.fallbackDirectoryProvider = fallbackDirectoryProvider ?? throw new ArgumentNullException(nameof(fallbackDirectoryProvider));
         this.onCompleted = onCompleted;
         this.consumerTask = Task.Factory.StartNew(
@@ -61,6 +88,18 @@ internal sealed class AsyncCaptureSaveQueue : IDisposable
             CancellationToken.None,
             TaskCreationOptions.LongRunning,
             TaskScheduler.Default).Unwrap();
+    }
+
+    private static Func<CaptureSaveJob, CancellationToken, Task<CaptureSaveOutcome>> WrapSimpleSaveFunc(
+        Func<CaptureSaveJob, CancellationToken, Task<string>> saveFunc)
+    {
+        ArgumentNullException.ThrowIfNull(saveFunc);
+        return async (job, ct) =>
+        {
+            var outputPath = await saveFunc(job, ct).ConfigureAwait(false);
+            var rawPath = job.RawFrame is not null ? job.RawOutputPath : null;
+            return new CaptureSaveOutcome(outputPath, rawPath, TryGetFileSize(outputPath), Thumbnail: null);
+        };
     }
 
     public int PendingCount
@@ -238,16 +277,8 @@ internal sealed class AsyncCaptureSaveQueue : IDisposable
         Exception primaryException;
         try
         {
-            var outputPath = await this.saveFunc(job, cancellationToken).ConfigureAwait(false);
-            return new CaptureSaveCompletion(
-                Succeeded: true,
-                OutputPath: outputPath,
-                UsedFallbackDirectory: false,
-                Recovery: job.Recovery,
-                CaptureSource: job.CaptureSource,
-                OutputWidth: job.OutputWidth,
-                OutputHeight: job.OutputHeight,
-                ErrorMessage: null);
+            var outcome = await this.saveFunc(job, cancellationToken).ConfigureAwait(false);
+            return CreateSuccessCompletion(job, outcome, usedFallbackDirectory: false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -258,7 +289,7 @@ internal sealed class AsyncCaptureSaveQueue : IDisposable
             primaryException = ex;
         }
 
-        // Primary save failed: retry once into the fallback directory.
+        // Primary save failed: retry once into the fallback directory (including companion raw if present).
         try
         {
             var fallbackDirectory = this.fallbackDirectoryProvider();
@@ -271,24 +302,20 @@ internal sealed class AsyncCaptureSaveQueue : IDisposable
                 return CreateFailureCompletion(job, $"Save failed: {primaryException.Message} (invalid output file name).");
 
             var fallbackPath = Path.Combine(fallbackDirectory, fileName);
+            var fallbackRawPath = job.RawFrame is not null
+                ? CapturePathService.CreateRawCompanionPath(fallbackPath)
+                : null;
             var fallbackJob = job with
             {
                 PreparedSave = job.PreparedSave with { OutputPath = fallbackPath },
+                RawOutputPath = fallbackRawPath,
             };
 
             lock (this.stateLock)
                 this.currentSavingFileName = fileName;
 
-            var savedFallbackPath = await this.saveFunc(fallbackJob, cancellationToken).ConfigureAwait(false);
-            return new CaptureSaveCompletion(
-                Succeeded: true,
-                OutputPath: savedFallbackPath,
-                UsedFallbackDirectory: true,
-                Recovery: job.Recovery,
-                CaptureSource: job.CaptureSource,
-                OutputWidth: job.OutputWidth,
-                OutputHeight: job.OutputHeight,
-                ErrorMessage: null);
+            var fallbackOutcome = await this.saveFunc(fallbackJob, cancellationToken).ConfigureAwait(false);
+            return CreateSuccessCompletion(fallbackJob, fallbackOutcome, usedFallbackDirectory: true);
         }
         catch (Exception fallbackException)
         {
@@ -296,6 +323,43 @@ internal sealed class AsyncCaptureSaveQueue : IDisposable
                 job,
                 $"Save failed: {primaryException.Message} Fallback retry failed: {fallbackException.Message}");
         }
+    }
+
+    private static CaptureSaveCompletion CreateSuccessCompletion(
+        CaptureSaveJob job,
+        CaptureSaveOutcome outcome,
+        bool usedFallbackDirectory)
+    {
+        var fileSize = outcome.FileSizeBytes > 0 ? outcome.FileSizeBytes : TryGetFileSize(outcome.OutputPath);
+        return new CaptureSaveCompletion(
+            Succeeded: true,
+            OutputPath: outcome.OutputPath,
+            UsedFallbackDirectory: usedFallbackDirectory,
+            Recovery: job.Recovery,
+            CaptureSource: job.CaptureSource,
+            OutputWidth: job.OutputWidth,
+            OutputHeight: job.OutputHeight,
+            ErrorMessage: null,
+            RawOutputPath: outcome.RawOutputPath,
+            Format: job.PreparedSave.Encoder.Format,
+            FileSizeBytes: fileSize,
+            PresetName: job.PresetName ?? job.Metadata?.PresetName,
+            CapturedAtUtc: job.Metadata?.CapturedAtUtc ?? DateTimeOffset.UtcNow,
+            Thumbnail: outcome.Thumbnail);
+    }
+
+    private static long TryGetFileSize(string? path)
+    {
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+                return new FileInfo(path).Length;
+        }
+        catch
+        {
+        }
+
+        return 0L;
     }
 
     private void CompleteJob(QueuedJob entry, CaptureSaveCompletion completion)
@@ -351,6 +415,12 @@ internal sealed class AsyncCaptureSaveQueue : IDisposable
             CaptureSource: job.CaptureSource,
             OutputWidth: job.OutputWidth,
             OutputHeight: job.OutputHeight,
-            ErrorMessage: errorMessage);
+            ErrorMessage: errorMessage,
+            RawOutputPath: null,
+            Format: job.PreparedSave.Encoder.Format,
+            FileSizeBytes: 0,
+            PresetName: job.PresetName ?? job.Metadata?.PresetName,
+            CapturedAtUtc: job.Metadata?.CapturedAtUtc ?? DateTimeOffset.UtcNow,
+            Thumbnail: null);
     }
 }

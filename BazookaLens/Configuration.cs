@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using BazookaLens.Capture;
 using BazookaLens.Diagnostics;
 using BazookaLens.UI;
@@ -9,11 +10,15 @@ namespace BazookaLens;
 [Serializable]
 internal sealed class Configuration : IPluginConfiguration
 {
+    public const int CurrentVersion = 2;
     public const int DefaultJpegQuality = 92;
     public const int MinJpegQuality = 80;
     public const int MaxJpegQuality = 100;
     public const int DefaultShareJpgMaxEdge = 2048;
     public const int LargeShareJpgMaxEdge = 4096;
+    public const int MinTargetLongEdge = TargetResolutionSolver.MinTargetLongEdge;
+    public const int MaxTargetLongEdge = TargetResolutionSolver.MaxTargetLongEdge;
+    public const int DefaultTargetLongEdge = TargetResolutionSolver.DefaultTargetLongEdge;
     public const float MinGuideOpacity = 0.15f;
     public const float MaxGuideOpacity = 1.0f;
     public const float DefaultGuideOpacity = 0.75f;
@@ -23,9 +28,27 @@ internal sealed class Configuration : IPluginConfiguration
     public const float DefaultOverlayVeilOpacity = 0.58f;
     public const float DefaultPreviewVeilOpacity = 0.30f;
 
-    public int Version { get; set; }
+    public int Version { get; set; } = CurrentVersion;
+
+    public CaptureSizeMode SizeMode { get; set; } = CaptureSizeMode.Scale;
 
     public double Scale { get; set; } = CaptureScalePolicy.DefaultScale;
+
+    public int TargetLongEdge { get; set; } = DefaultTargetLongEdge;
+
+    public int CountdownSeconds { get; set; }
+
+    public List<CaptureProfile> Profiles { get; set; } = [];
+
+    public string? ActiveProfileId { get; set; }
+
+    public string FileNameTemplate { get; set; } = CapturePathTemplate.DefaultTemplate;
+
+    public bool UseDateSubfolder { get; set; }
+
+    public bool EmbedMetadata { get; set; }
+
+    public bool SaveRawCopy { get; set; }
 
     public int ExtraWaitFrames { get; set; }
 
@@ -89,8 +112,64 @@ internal sealed class Configuration : IPluginConfiguration
 
     public float MiniBarOffsetX { get; set; }
 
+    public void MigrateAndSanitize()
+    {
+        if (this.Version < CurrentVersion)
+        {
+            // v0/v1 -> v2 idempotent migration: preserve every existing field verbatim
+            // while ensuring new v2 fields/collections have valid defaults.
+            this.Profiles ??= [];
+            if (string.IsNullOrWhiteSpace(this.FileNameTemplate))
+                this.FileNameTemplate = CapturePathTemplate.DefaultTemplate;
+            this.Version = CurrentVersion;
+        }
+
+        this.SanitizeFields();
+    }
+
     public void Sanitize()
     {
+        this.MigrateAndSanitize();
+    }
+
+    private void SanitizeFields()
+    {
+        if (!Enum.IsDefined(this.SizeMode))
+            this.SizeMode = CaptureSizeMode.Scale;
+
+        this.TargetLongEdge = TargetResolutionSolver.ClampTargetLongEdge(this.TargetLongEdge);
+        this.CountdownSeconds = CountdownController.SnapSeconds(this.CountdownSeconds);
+
+        this.Profiles ??= [];
+        var seenIds = new HashSet<string>(StringComparer.Ordinal);
+        var sanitizedProfiles = new List<CaptureProfile>(this.Profiles.Count);
+        foreach (var profile in this.Profiles)
+        {
+            if (profile is null)
+                continue;
+
+            profile.Sanitize();
+            if (!seenIds.Add(profile.Id))
+            {
+                profile.Id = Guid.NewGuid().ToString("N");
+                seenIds.Add(profile.Id);
+            }
+
+            sanitizedProfiles.Add(profile);
+        }
+
+        this.Profiles = sanitizedProfiles;
+        if (string.IsNullOrWhiteSpace(this.ActiveProfileId) || !seenIds.Contains(this.ActiveProfileId.Trim()))
+            this.ActiveProfileId = null;
+        else
+            this.ActiveProfileId = this.ActiveProfileId.Trim();
+
+        this.FileNameTemplate = string.IsNullOrWhiteSpace(this.FileNameTemplate)
+            ? CapturePathTemplate.DefaultTemplate
+            : this.FileNameTemplate.Trim();
+        if (this.FileNameTemplate.Length > CapturePathTemplate.MaxTemplateLength)
+            this.FileNameTemplate = this.FileNameTemplate[..CapturePathTemplate.MaxTemplateLength].Trim();
+
         this.ExtraWaitFrames = Math.Clamp(this.ExtraWaitFrames, 0, ReShadeCaptureReadiness.MaxExtraFrames);
         if (!Enum.IsDefined(this.WaitPolicy))
             this.WaitPolicy = ReShadeWaitPolicy.Auto;

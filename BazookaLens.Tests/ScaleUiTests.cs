@@ -109,6 +109,37 @@ public sealed class ScaleUiTests
         Assert.Contains(expectedErrorFragment, error, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public void Phase4SizeProfileTimerAndTemplateUiControlsAreWired()
+    {
+        var scaleSource = ReadScaleSectionSource();
+        Assert.Contains("SizeModeScale", scaleSource, StringComparison.Ordinal);
+        Assert.Contains("SizeModeTarget", scaleSource, StringComparison.Ordinal);
+        Assert.Contains("##TargetLongEdge", scaleSource, StringComparison.Ordinal);
+        Assert.Contains("TargetCapNotice", scaleSource, StringComparison.Ordinal);
+
+        var mainSource = ReadMainWindowSource();
+        Assert.Contains("##MainProfileCombo", mainSource, StringComparison.Ordinal);
+        Assert.Contains("Save##ProfileSave", mainSource, StringComparison.Ordinal);
+        Assert.Contains("+##ProfileNew", mainSource, StringComparison.Ordinal);
+        Assert.Contains("Del##ProfileDelete", mainSource, StringComparison.Ordinal);
+        Assert.Contains("##MainCountdownTimer", mainSource, StringComparison.Ordinal);
+        Assert.Contains("countdownController", mainSource, StringComparison.Ordinal);
+
+        var miniSource = ReadRepoFile("BazookaLens", "Windows", "MiniViewfinderWindow.cs");
+        Assert.Contains("Cancel##MiniCountdownCancel", miniSource, StringComparison.Ordinal);
+        Assert.Contains("MiniBarDisplayMode.Countdown", miniSource, StringComparison.Ordinal);
+        Assert.Contains("##MiniProfileCombo", miniSource, StringComparison.Ordinal);
+        Assert.Contains("thumbnailProvider", miniSource, StringComparison.Ordinal);
+
+        var settingsSource = ReadRepoFile("BazookaLens", "Windows", "Sections", "SettingsSectionsRenderer.cs");
+        Assert.Contains("SettingsDateSubfolder", settingsSource, StringComparison.Ordinal);
+        Assert.Contains("##SettingsFileNameTemplate", settingsSource, StringComparison.Ordinal);
+        Assert.Contains("SettingsEmbedMetadata", settingsSource, StringComparison.Ordinal);
+        Assert.Contains("SettingsSaveRawCopy", settingsSource, StringComparison.Ordinal);
+        Assert.Contains("CapturePathTemplate.RenderPreview", settingsSource, StringComparison.Ordinal);
+    }
+
     private static string ReadMainAndScaleSources() => ReadMainWindowSource() + "\n" + ReadScaleSectionSource();
 
     private static string ReadMainWindowSource() => ReadRepoFile("BazookaLens", "Windows", "BazookaLensWindow.cs");
