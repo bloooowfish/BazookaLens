@@ -31,11 +31,18 @@ public sealed class WindowGposeVisibilityTests
         var suppressionController = new OwnUiSuppressionController();
         var regionOverlay = new RegionOverlayWindow(configuration, suppressionController);
         var previewOverlay = new FramingPreviewOverlayWindow(configuration, suppressionController, regionOverlay);
+        var shortcutOverlay = new ShortcutCaptureOverlayWindow(configuration, suppressionController, new CaptureUiState());
 
         Assert.True(regionOverlay.ForceMainWindow);
+        Assert.True(regionOverlay.DisableFadeInFadeOut);
+        Assert.True(regionOverlay.DisableWindowSounds);
         Assert.True(previewOverlay.ForceMainWindow);
         Assert.True(previewOverlay.IsClickthrough);
-        Assert.True(new ShortcutCaptureOverlayWindow(configuration, suppressionController, new CaptureUiState()).ForceMainWindow);
+        Assert.True(previewOverlay.DisableFadeInFadeOut);
+        Assert.True(previewOverlay.DisableWindowSounds);
+        Assert.True(shortcutOverlay.ForceMainWindow);
+        Assert.True(shortcutOverlay.DisableFadeInFadeOut);
+        Assert.True(shortcutOverlay.DisableWindowSounds);
     }
 
     [Fact]
@@ -57,17 +64,22 @@ public sealed class WindowGposeVisibilityTests
 
         Assert.True(feedbackOverlay.ForceMainWindow);
         Assert.True(feedbackOverlay.IsClickthrough);
+        Assert.True(feedbackOverlay.DisableFadeInFadeOut);
+        Assert.True(feedbackOverlay.DisableWindowSounds);
         Assert.True(feedbackOverlay.IsOpen);
         Assert.True(feedbackOverlay.DrawConditions());
+        Assert.True(regionOverlay.DrawConditions());
 
         using (suppressionController.Suppress())
         {
-            Assert.False(regionOverlay.IsOpen);
+            Assert.True(regionOverlay.IsOpen);
+            Assert.False(regionOverlay.DrawConditions());
             Assert.True(feedbackOverlay.IsOpen);
             Assert.True(feedbackOverlay.DrawConditions());
         }
 
         Assert.True(regionOverlay.IsOpen);
+        Assert.True(regionOverlay.DrawConditions());
 
         progressState.SetHideHudForCleanCapture(true);
         Assert.False(feedbackOverlay.DrawConditions());

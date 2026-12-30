@@ -30,13 +30,7 @@ internal sealed class OwnUiSuppressionController
     {
         lock (this.gate)
         {
-            if (this.activeScope is not null)
-                return this.activeScope.EnterNested();
-
-            this.activeScope = new SuppressionScope(this, this.windows.Select(window => new WindowSnapshot(window, window.IsOpen)).ToArray());
-            foreach (var snapshot in this.activeScope.Snapshots)
-                snapshot.Window.IsOpen = false;
-
+            this.activeScope ??= new SuppressionScope(this);
             return this.activeScope.EnterNested();
         }
     }
@@ -48,27 +42,19 @@ internal sealed class OwnUiSuppressionController
             if (!ReferenceEquals(this.activeScope, scope) || !scope.TryRelease())
                 return;
 
-            foreach (var snapshot in scope.Snapshots)
-                snapshot.Window.IsOpen = snapshot.WasOpen;
-
             this.activeScope = null;
         }
     }
-
-    private sealed record WindowSnapshot(Window Window, bool WasOpen);
 
     private sealed class SuppressionScope
     {
         private readonly OwnUiSuppressionController owner;
         private int references;
 
-        public SuppressionScope(OwnUiSuppressionController owner, WindowSnapshot[] snapshots)
+        public SuppressionScope(OwnUiSuppressionController owner)
         {
             this.owner = owner;
-            this.Snapshots = snapshots;
         }
-
-        public WindowSnapshot[] Snapshots { get; }
 
         public IDisposable EnterNested()
         {
@@ -100,8 +86,8 @@ internal sealed class OwnUiSuppressionController
             if (this.disposed)
                 return;
 
-            this.owner.Release(this.scope);
             this.disposed = true;
+            this.owner.Release(this.scope);
         }
     }
 }

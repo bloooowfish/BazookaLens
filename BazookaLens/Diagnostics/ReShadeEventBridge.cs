@@ -18,7 +18,6 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
     private const uint ReShadeApiVersion = 1;
     private const uint GetModuleHandleExFlagUnchangedRefcount = 0x00000002;
     private const uint GetModuleHandleExFlagFromAddress = 0x00000004;
-    private static readonly TimeSpan UiProbeCacheInterval = TimeSpan.FromSeconds(5);
 
     private readonly object gate = new();
     private readonly ReShadeExportProbe exportProbe;
@@ -66,8 +65,9 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
     private string? lastPostEffectsCaptureError;
     private bool dofRuntimeApiSupported;
     private ReShadeRecoveryRequest? pendingRecovery;
-    private DateTimeOffset lastUiProbeUtc;
+    private bool disposed;
     private bool? cachedRuntimeDetected;
+    private Task? activeBackgroundProbeTask;
     private string? lastPresetPath;
     private Action<string?>? activePresetPathCallback;
 
@@ -135,6 +135,7 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
                 this.RegisterEventsUnsafe();
 
                 this.active = true;
+                this.cachedRuntimeDetected = true;
                 this.startedAtUtc = DateTimeOffset.UtcNow;
                 PluginServices.Log.Information("ReShade event bridge started.");
                 return this.BuildStatusTextUnsafe("ReShade event bridge started.");
@@ -205,6 +206,57 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
         }
     }
 
+    public Task TriggerBackgroundProbe(bool forceRefresh = false)
+    {
+        lock (this.gate)
+        {
+            if (this.disposed || this.active)
+                return Task.CompletedTask;
+
+            if (this.activeBackgroundProbeTask is { IsCompleted: false } inFlight)
+                return inFlight;
+
+            if (!forceRefresh && this.cachedRuntimeDetected.HasValue)
+                return Task.CompletedTask;
+
+            Task? probeTask = null;
+            probeTask = Task.Run(() =>
+            {
+                try
+                {
+                    var probeResult = this.exportProbe.Probe(logAtInformation: false);
+                    lock (this.gate)
+                    {
+                        if (!this.disposed && !this.active)
+                            this.cachedRuntimeDetected = probeResult.Detected;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    bool isDisposed;
+                    lock (this.gate)
+                    {
+                        isDisposed = this.disposed;
+                    }
+
+                    if (!isDisposed)
+                        PluginServices.Log?.Warning(ex, "Background ReShade export probe failed.");
+                }
+                finally
+                {
+                    lock (this.gate)
+                    {
+                        if (ReferenceEquals(this.activeBackgroundProbeTask, probeTask))
+                            this.activeBackgroundProbeTask = null;
+                    }
+                }
+            });
+
+            this.activeBackgroundProbeTask = probeTask;
+            return probeTask;
+        }
+    }
+
     public ReShadeUiStatus GetUiStatus()
     {
         lock (this.gate)
@@ -222,15 +274,7 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
                         "Capturing post-effects with conservative frame delay (automatic DOF stability check unavailable for this ReShade runtime).");
             }
 
-            var now = DateTimeOffset.UtcNow;
-            if (!this.cachedRuntimeDetected.HasValue || now - this.lastUiProbeUtc >= UiProbeCacheInterval)
-            {
-                var probeResult = this.exportProbe.Probe();
-                this.cachedRuntimeDetected = probeResult.Detected;
-                this.lastUiProbeUtc = now;
-            }
-
-            return this.cachedRuntimeDetected.Value
+            return this.cachedRuntimeDetected == true
                 ? new ReShadeUiStatus(
                     ReShadeUiMode.DetectedIdle,
                     "ReShade: Ready",
@@ -331,6 +375,8 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
     {
         lock (this.gate)
         {
+            this.disposed = true;
+            this.activeBackgroundProbeTask = null;
             this.StopUnsafe();
         }
     }

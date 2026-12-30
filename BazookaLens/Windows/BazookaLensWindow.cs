@@ -184,7 +184,7 @@ internal sealed class BazookaLensWindow : Window, IDisposable
         {
             if (ImGui.BeginTabItem("Capture"))
             {
-                this.DrawScaleControls(ref textInputActive);
+                this.DrawScaleControls(viewportWidth, viewportHeight, summary.MaxSafeScale, ref textInputActive);
                 ImGui.Separator();
                 this.DrawRegionAndGuidesControls(viewportWidth, viewportHeight, summary, ref textInputActive);
                 ImGui.EndTabItem();
@@ -218,13 +218,13 @@ internal sealed class BazookaLensWindow : Window, IDisposable
             ShootButtonSize.X,
             ImGui.CalcTextSize(shootVisibleText).X + (ImGui.GetStyle().FramePadding.X * 2f) + 16f);
 
-        var canShoot = this.captureUiState.CanTriggerButtonCapture;
+        var canShoot = this.captureUiState.CanTriggerButtonCapture && !summary.ExceedsDeviceLimit;
         if (!canShoot)
             ImGui.BeginDisabled();
 
         if (ImGui.Button(shootLabel, new Vector2(shootWidth, ShootButtonSize.Y)))
         {
-            this.CommitPendingDraftsBeforeShoot(viewportWidth, viewportHeight);
+            this.CommitPendingDraftsBeforeShoot(viewportWidth, viewportHeight, summary.MaxSafeScale);
             this.captureUiState.IsTextInputActive = false;
             _ = this.shootAsync();
         }
@@ -232,10 +232,13 @@ internal sealed class BazookaLensWindow : Window, IDisposable
         if (!canShoot)
             ImGui.EndDisabled();
 
+        if (!canShoot && summary.BlockingError is { } shootBlockingError && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            ImGui.SetTooltip(shootBlockingError);
+
         var contentRight = ImGui.GetCursorScreenPos().X + ImGui.GetContentRegionAvail().X;
         ImGui.SameLine();
         ImGui.AlignTextToFramePadding();
-        ImGui.TextUnformatted(this.GetAvailabilityText());
+        ImGui.TextUnformatted(this.GetAvailabilityText(summary));
 
         var reShadeStatus = this.reShadeStatusProvider();
         this.DrawReShadeStatusPill(reShadeStatus, contentRight);
@@ -249,7 +252,13 @@ internal sealed class BazookaLensWindow : Window, IDisposable
             : $"Output: {summary.OutputWidth}x{summary.OutputHeight} ({formatLabel} \u00B7 {modeLabel} \u00B7 {summary.AspectRatioText})";
         ImGui.TextWrapped(outputText);
 
-        if (summary.SizeWarning is { } sizeWarning)
+        if (summary.BlockingError is { } blockingError)
+        {
+            ImGui.PushStyleColor(ImGuiCol.Text, ErrorTextColor);
+            ImGui.TextWrapped(blockingError);
+            ImGui.PopStyleColor();
+        }
+        else if (summary.SizeWarning is { } sizeWarning)
         {
             ImGui.PushStyleColor(ImGuiCol.Text, WarningTextColor);
             ImGui.TextWrapped(sizeWarning);
@@ -326,10 +335,10 @@ internal sealed class BazookaLensWindow : Window, IDisposable
             ImGui.SetTooltip("Copy saved file path to clipboard");
     }
 
-    private void CommitPendingDraftsBeforeShoot(int viewportWidth, int viewportHeight)
+    private void CommitPendingDraftsBeforeShoot(int viewportWidth, int viewportHeight, double maxSafeScale)
     {
         if (this.isScaleDraftDirty || !string.Equals(this.customScaleText, FormatScale(this.configuration.Scale), StringComparison.Ordinal))
-            this.ApplyScaleDraft();
+            this.ApplyScaleDraft(maxSafeScale);
 
         if (this.isSavePathDraftDirty)
             this.CommitSavePathDraft();
@@ -344,7 +353,7 @@ internal sealed class BazookaLensWindow : Window, IDisposable
             this.CommitExtraWaitDraft();
     }
 
-    private void DrawScaleControls(ref bool textInputActive)
+    private void DrawScaleControls(int viewportWidth, int viewportHeight, double maxSafeScale, ref bool textInputActive)
     {
         DrawSectionTitle("Scale");
         for (var i = 0; i < ScalePresets.Length; i++)
@@ -352,7 +361,7 @@ internal sealed class BazookaLensWindow : Window, IDisposable
             if (i > 0)
                 ImGui.SameLine();
 
-            this.DrawScalePreset(ScalePresets[i].Label, ScalePresets[i].Scale);
+            this.DrawScalePreset(ScalePresets[i].Label, ScalePresets[i].Scale, viewportWidth, viewportHeight, maxSafeScale);
         }
 
         ImGui.TextUnformatted("Custom");
@@ -369,14 +378,23 @@ internal sealed class BazookaLensWindow : Window, IDisposable
         if (edited)
         {
             this.isScaleDraftDirty = true;
-            this.ValidateScaleDraft();
+            this.ValidateScaleDraft(maxSafeScale);
+        }
+        else if (this.isScaleDraftDirty && this.scaleError is not null)
+        {
+            this.ValidateScaleDraft(maxSafeScale);
         }
 
         if (commitDraft)
-            this.ApplyScaleDraft();
+            this.ApplyScaleDraft(maxSafeScale);
 
         ImGui.SameLine();
-        ImGui.TextUnformatted($"x  (Max = {FormatScale(CaptureScalePolicy.MaxScale)})");
+        ImGui.TextUnformatted($"x  (Max = {FormatScale(maxSafeScale)}x)");
+        if (maxSafeScale < CaptureScalePolicy.MaxScale && ImGui.IsItemHovered())
+        {
+            ImGui.SetTooltip(
+                $"Limited by the {ResizeProbeService.MaxDeviceRouteDimension}px per-axis device cap on {viewportWidth}x{viewportHeight} (global max: {FormatScale(CaptureScalePolicy.MaxScale)}x).");
+        }
 
         if (this.scaleError is not null)
         {
@@ -386,9 +404,13 @@ internal sealed class BazookaLensWindow : Window, IDisposable
         }
     }
 
-    private void DrawScalePreset(string label, double scale)
+    private void DrawScalePreset(string label, double scale, int viewportWidth, int viewportHeight, double maxSafeScale)
     {
+        var isDisabled = Math.Abs(scale - 1.0) > double.Epsilon && CaptureScalePolicy.ExceedsSafeScale(scale, maxSafeScale);
         var isActive = Math.Abs(this.configuration.Scale - scale) < 0.001;
+        if (isDisabled)
+            ImGui.BeginDisabled();
+
         if (isActive)
         {
             ImGui.PushStyleColor(ImGuiCol.Button, ActiveButtonColor);
@@ -400,6 +422,15 @@ internal sealed class BazookaLensWindow : Window, IDisposable
 
         if (isActive)
             ImGui.PopStyleColor(3);
+
+        if (isDisabled)
+            ImGui.EndDisabled();
+
+        if (isDisabled && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+        {
+            ImGui.SetTooltip(
+                $"Exceeds {ResizeProbeService.MaxDeviceRouteDimension}px limit on {viewportWidth}x{viewportHeight}. Max: {FormatScale(maxSafeScale)}x");
+        }
 
         if (clicked)
         {
@@ -859,7 +890,7 @@ internal sealed class BazookaLensWindow : Window, IDisposable
         ImGui.TextWrapped("Default: 0. Adds a delay after automatic focus recovery for unusual presets.");
     }
 
-    private string GetAvailabilityText()
+    private string GetAvailabilityText(CaptureOutputSummary summary)
     {
         if (this.captureUiState.IsCapturing)
             return "Capturing...";
@@ -867,14 +898,16 @@ internal sealed class BazookaLensWindow : Window, IDisposable
             return "Shortcut recording...";
         if (this.captureUiState.HasInvalidScaleDraft)
             return "Finish editing scale";
+        if (summary.ExceedsDeviceLimit)
+            return "Scale exceeds limit";
         if (this.captureUiState.IsTextInputActive)
             return "Editing text";
         return "Ready";
     }
 
-    private void ValidateScaleDraft()
+    private void ValidateScaleDraft(double maxSafeScale)
     {
-        if (TryParseScaleDraft(this.customScaleText, out _, out var error))
+        if (TryParseScaleDraft(this.customScaleText, maxSafeScale, out _, out var error))
         {
             this.scaleError = null;
             this.captureUiState.HasInvalidScaleDraft = false;
@@ -885,9 +918,9 @@ internal sealed class BazookaLensWindow : Window, IDisposable
         this.captureUiState.HasInvalidScaleDraft = true;
     }
 
-    private void ApplyScaleDraft()
+    private void ApplyScaleDraft(double maxSafeScale)
     {
-        if (!TryParseScaleDraft(this.customScaleText, out var scale, out var error))
+        if (!TryParseScaleDraft(this.customScaleText, maxSafeScale, out var scale, out var error))
         {
             this.scaleError = error;
             this.captureUiState.HasInvalidScaleDraft = true;
@@ -1060,13 +1093,28 @@ internal sealed class BazookaLensWindow : Window, IDisposable
         }
     }
 
+    internal static CaptureRegion ResolveRegionForActivation(
+        CaptureRegion? existingRegion,
+        bool regionCurrentlyEnabled,
+        int viewportWidth,
+        int viewportHeight)
+    {
+        if (regionCurrentlyEnabled)
+            return RegionSelectionDefaults.CreateCenteredOrClampExisting(existingRegion, viewportWidth, viewportHeight);
+
+        var fullFrame = CaptureRegion.Full(viewportWidth, viewportHeight);
+        return existingRegion is null || existingRegion.Value == fullFrame
+            ? RegionSelectionDefaults.CreateCenteredRegion(viewportWidth, viewportHeight)
+            : RegionSelectionDefaults.ClampRegion(existingRegion.Value, viewportWidth, viewportHeight);
+    }
+
     private void EnableRegionFromToggle(int viewportWidth, int viewportHeight)
     {
-        var fullFrame = CaptureRegion.Full(viewportWidth, viewportHeight);
-        var currentRegion = this.configuration.Region;
-        var nextRegion = currentRegion is null || currentRegion.Value == fullFrame
-            ? RegionSelectionDefaults.CreateCenteredRegion(viewportWidth, viewportHeight)
-            : RegionSelectionDefaults.ClampRegion(currentRegion.Value, viewportWidth, viewportHeight);
+        var nextRegion = ResolveRegionForActivation(
+            this.configuration.Region,
+            regionCurrentlyEnabled: false,
+            viewportWidth,
+            viewportHeight);
         this.configuration.Region = nextRegion;
         this.configuration.RegionEnabled = true;
         this.configuration.Save();
@@ -1086,9 +1134,11 @@ internal sealed class BazookaLensWindow : Window, IDisposable
     {
         var (viewportWidth, viewportHeight) = GetViewportSize();
 
-        this.configuration.Region = this.configuration.RegionEnabled
-            ? RegionSelectionDefaults.CreateCenteredOrClampExisting(this.configuration.Region, viewportWidth, viewportHeight)
-            : RegionSelectionDefaults.CreateCenteredRegion(viewportWidth, viewportHeight);
+        this.configuration.Region = ResolveRegionForActivation(
+            this.configuration.Region,
+            this.configuration.RegionEnabled,
+            viewportWidth,
+            viewportHeight);
         this.configuration.RegionEnabled = true;
         this.configuration.Save();
     }
@@ -1112,7 +1162,7 @@ internal sealed class BazookaLensWindow : Window, IDisposable
         return RegionSelectionDefaults.ClampRegion(region, viewportWidth, viewportHeight);
     }
 
-    private static bool TryParseScaleDraft(string text, out double scale, out string? error)
+    internal static bool TryParseScaleDraft(string text, double maxSafeScale, out double scale, out string? error)
     {
         scale = 0;
         error = null;
@@ -1133,6 +1183,12 @@ internal sealed class BazookaLensWindow : Window, IDisposable
         scale = CaptureScalePolicy.Normalize(scale);
         if (!CaptureScalePolicy.IsValid(scale, out error))
             return false;
+
+        if (Math.Abs(scale - 1.0) > double.Epsilon && CaptureScalePolicy.ExceedsSafeScale(scale, maxSafeScale))
+        {
+            error = $"Scale exceeds the {ResizeProbeService.MaxDeviceRouteDimension}px device limit for this viewport (max {FormatScale(maxSafeScale)}x).";
+            return false;
+        }
 
         return true;
     }

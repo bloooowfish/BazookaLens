@@ -7,9 +7,13 @@ public sealed class KeyboardShortcutTests
     private const int Control = 0x11;
     private const int Shift = 0x10;
     private const int LeftControl = 0xA2;
+    private const int RightControl = 0xA3;
     private const int RightShift = 0xA1;
     private const int Alt = 0x12;
+    private const int A = 0x41;
+    private const int D = 0x44;
     private const int P = 0x50;
+    private const int W = 0x57;
     private const int F12 = 0x7B;
     private const int Escape = 0x1B;
     private const int Backspace = 0x08;
@@ -225,6 +229,40 @@ public sealed class KeyboardShortcutTests
     }
 
     [Fact]
+    public void HotkeyServiceAllowsExtraNonModifierKeysWhileMatchingExactModifiers()
+    {
+        var functionShortcut = ShortcutApi.Create(F12);
+        var ctrlPShortcut = ShortcutApi.Create(Control, P);
+        var ctrlShiftPShortcut = ShortcutApi.Create(Control, Shift, P);
+
+        Assert.True(ShortcutApi.IsPressed(functionShortcut, W, F12));
+        Assert.True(ShortcutApi.IsPressed(functionShortcut, W, A, F12));
+        Assert.True(ShortcutApi.IsPressed(functionShortcut, LeftMouseButton, W, F12));
+        Assert.True(ShortcutApi.IsPressed(ctrlPShortcut, LeftControl, W, P));
+        Assert.True(ShortcutApi.IsPressed(ctrlPShortcut, LeftControl, RightControl, W, P));
+        Assert.True(ShortcutApi.IsPressed(ctrlShiftPShortcut, LeftControl, RightShift, D, P));
+    }
+
+    [Fact]
+    public void HotkeyServiceRejectsExtraOrMissingModifiers()
+    {
+        var functionShortcut = ShortcutApi.Create(F12);
+        var ctrlPShortcut = ShortcutApi.Create(Control, P);
+        var ctrlShiftPShortcut = ShortcutApi.Create(Control, Shift, P);
+
+        Assert.False(ShortcutApi.IsPressed(functionShortcut, Control, F12));
+        Assert.False(ShortcutApi.IsPressed(functionShortcut, LeftControl, F12));
+        Assert.False(ShortcutApi.IsPressed(functionShortcut, LeftControl, Shift, F12));
+        Assert.False(ShortcutApi.IsPressed(ctrlPShortcut, LeftControl, Shift, P));
+        Assert.False(ShortcutApi.IsPressed(ctrlPShortcut, LeftControl, Alt, P));
+        Assert.False(ShortcutApi.IsPressed(ctrlPShortcut, P));
+        Assert.False(ShortcutApi.IsPressed(ctrlPShortcut, W, P));
+        Assert.False(ShortcutApi.IsPressed(ctrlShiftPShortcut, LeftControl, P));
+        Assert.False(ShortcutApi.IsPressed(ctrlPShortcut, LeftControl, W));
+        Assert.False(ShortcutApi.IsPressed(null, F12));
+    }
+
+    [Fact]
     public void HotkeyServiceDoesNotTriggerWhenShortcutChangesWhilePressed()
     {
         var shortcut = ShortcutApi.Create(Control, P);
@@ -320,7 +358,7 @@ public sealed class KeyboardShortcutTests
             return values.Cast<object>().Select(Convert.ToInt32).ToArray();
         }
 
-        public static bool IsPressed(object shortcut, params int[] keyValues)
+        public static bool IsPressed(object? shortcut, params int[] keyValues)
         {
             var method = HotkeyServiceType.GetMethod("IsPressed")!;
             return (bool)method.Invoke(null, [shortcut, KeyArray(keyValues)])!;

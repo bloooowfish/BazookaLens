@@ -46,6 +46,8 @@ internal sealed class FramingPreviewOverlayWindow : Window, IDisposable
         this.RespectCloseHotkey = false;
         this.AllowClickthrough = true;
         this.IsClickthrough = true;
+        this.DisableFadeInFadeOut = true;
+        this.DisableWindowSounds = true;
     }
 
     public bool IsSuppressed => this.ownUiSuppressionController.IsSuppressed;

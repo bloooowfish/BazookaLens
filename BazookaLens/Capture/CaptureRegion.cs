@@ -36,17 +36,51 @@ internal readonly record struct CaptureRegion(int X, int Y, int Width, int Heigh
         if (scale <= 0 || double.IsNaN(scale) || double.IsInfinity(scale))
             throw new ArgumentOutOfRangeException(nameof(scale), "Region scale must be positive and finite.");
 
+        var left = ScalePixel(this.X, scale);
+        var top = ScalePixel(this.Y, scale);
+        var right = ScalePixel((long)this.X + this.Width, scale);
+        var bottom = ScalePixel((long)this.Y + this.Height, scale);
+
+        var width = (long)right - left;
+        var height = (long)bottom - top;
+        if (width > int.MaxValue || height > int.MaxValue)
+            throw new ArgumentOutOfRangeException(nameof(scale), "Scaled region exceeds the supported pixel range.");
+
         return new CaptureRegion(
-            ScalePixel(this.X, scale),
-            ScalePixel(this.Y, scale),
-            ScalePixel(this.Width, scale),
-            ScalePixel(this.Height, scale));
+            left,
+            top,
+            Math.Max(1, (int)width),
+            Math.Max(1, (int)height));
     }
 
-    private static int ScalePixel(int value, double scale)
+    public CaptureRegion ScaleWithin(double scale, int targetWidth, int targetHeight)
+    {
+        if (scale <= 0 || double.IsNaN(scale) || double.IsInfinity(scale))
+            throw new ArgumentOutOfRangeException(nameof(scale), "Region scale must be positive and finite.");
+
+        if (targetWidth <= 0)
+            throw new ArgumentOutOfRangeException(nameof(targetWidth), "Target width must be positive.");
+
+        if (targetHeight <= 0)
+            throw new ArgumentOutOfRangeException(nameof(targetHeight), "Target height must be positive.");
+
+        var rawLeft = ScalePixel(this.X, scale);
+        var rawTop = ScalePixel(this.Y, scale);
+        var rawRight = ScalePixel((long)this.X + this.Width, scale);
+        var rawBottom = ScalePixel((long)this.Y + this.Height, scale);
+
+        var left = Math.Clamp(rawLeft, 0, targetWidth - 1);
+        var top = Math.Clamp(rawTop, 0, targetHeight - 1);
+        var width = (int)Math.Clamp((long)rawRight - left, 1L, targetWidth - left);
+        var height = (int)Math.Clamp((long)rawBottom - top, 1L, targetHeight - top);
+
+        return new CaptureRegion(left, top, width, height);
+    }
+
+    private static int ScalePixel(long value, double scale)
     {
         var scaled = Math.Round(value * scale, MidpointRounding.AwayFromZero);
-        if (scaled > int.MaxValue)
+        if (scaled < int.MinValue || scaled > int.MaxValue)
             throw new ArgumentOutOfRangeException(nameof(scale), "Scaled region exceeds the supported pixel range.");
 
         return (int)scaled;

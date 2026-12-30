@@ -16,7 +16,10 @@ internal sealed record CaptureOutputSummary(
     CaptureImageFormat ImageFormat,
     long EstimatedBmpBytes,
     string AspectRatioText,
-    string? SizeWarning)
+    string? SizeWarning,
+    double MaxSafeScale,
+    bool ExceedsDeviceLimit,
+    string? BlockingError)
 {
     private const long LargeBmpThresholdBytes = 100L * 1024 * 1024;
     private const int EightKWidth = 7680;
@@ -33,6 +36,19 @@ internal sealed record CaptureOutputSummary(
         var vw = Math.Max(1, viewportWidth);
         var vh = Math.Max(1, viewportHeight);
         var effectiveScale = NormalizeScaleSafe(scale);
+        var deviceTarget = ResizeProbeTarget.FromScale((uint)vw, (uint)vh, effectiveScale);
+        var targetWidth = Math.Max(1, checked((int)deviceTarget.Width));
+        var targetHeight = Math.Max(1, checked((int)deviceTarget.Height));
+        var maxSafeScale = CaptureScalePolicy.ComputeMaxSafeScale(vw, vh);
+        var requiresDeviceResize = Math.Abs(effectiveScale - 1.0) > double.Epsilon;
+        var exceedsDeviceLimit = requiresDeviceResize
+            && (deviceTarget.Width > ResizeProbeService.MaxDeviceRouteDimension
+                || deviceTarget.Height > ResizeProbeService.MaxDeviceRouteDimension);
+        var blockingError = exceedsDeviceLimit
+            ? string.Create(
+                CultureInfo.InvariantCulture,
+                $"Scaled render target {deviceTarget.Width}x{deviceTarget.Height} exceeds the {ResizeProbeService.MaxDeviceRouteDimension}px device limit on {vw}x{vh}. Use {maxSafeScale:0.00}x or lower.")
+            : null;
 
         CaptureRegion effectiveSourceRegion;
         bool isRegionOutOfBounds;
@@ -50,7 +66,7 @@ internal sealed record CaptureOutputSummary(
 
             var positiveRegion = new CaptureRegion(r.X, r.Y, Math.Max(1, r.Width), Math.Max(1, r.Height));
             effectiveSourceRegion = RegionSelectionDefaults.ClampRegion(positiveRegion, vw, vh);
-            var scaledRegion = effectiveSourceRegion.Scale(effectiveScale);
+            var scaledRegion = effectiveSourceRegion.ScaleWithin(effectiveScale, targetWidth, targetHeight);
             outputWidth = Math.Max(1, scaledRegion.Width);
             outputHeight = Math.Max(1, scaledRegion.Height);
         }
@@ -58,9 +74,8 @@ internal sealed record CaptureOutputSummary(
         {
             isRegionOutOfBounds = false;
             effectiveSourceRegion = CaptureRegion.Full(vw, vh);
-            var target = ResizeProbeTarget.FromScale((uint)vw, (uint)vh, effectiveScale);
-            outputWidth = checked((int)target.Width);
-            outputHeight = checked((int)target.Height);
+            outputWidth = targetWidth;
+            outputHeight = targetHeight;
         }
 
         var estimatedBmpBytes = (long)outputWidth * outputHeight * 4L;
@@ -79,7 +94,10 @@ internal sealed record CaptureOutputSummary(
             format,
             estimatedBmpBytes,
             aspectRatioText,
-            sizeWarning);
+            sizeWarning,
+            maxSafeScale,
+            exceedsDeviceLimit,
+            blockingError);
     }
 
     private static double NormalizeScaleSafe(double scale)

@@ -44,6 +44,8 @@ internal sealed class ShortcutCaptureOverlayWindow : Window, IDisposable
         this.ShowCloseButton = false;
         this.RespectCloseHotkey = false;
         this.AllowClickthrough = false;
+        this.DisableFadeInFadeOut = true;
+        this.DisableWindowSounds = true;
     }
 
     public bool IsSuppressed => this.ownUiSuppressionController.IsSuppressed;

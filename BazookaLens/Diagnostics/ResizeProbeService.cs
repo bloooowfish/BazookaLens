@@ -1,9 +1,11 @@
 using System;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
+using BazookaLens.Capture;
 using BazookaLens.Commands;
 using BazookaLens.Interop;
 using FFXIVClientStructs.FFXIV.Client.Graphics.Kernel;
@@ -50,7 +52,7 @@ internal sealed class ResizeProbeService
             if (options.Route == ResizeProbeRoute.DryRun)
                 return this.BuildDryRunText(options, config, before, source, target);
 
-            ValidateMutableRouteTarget(target);
+            ValidateMutableRouteTarget(source, target);
 
             ResizeProbeWaitResult? targetWait = null;
             ResizeProbeWaitResult? restoreWait = null;
@@ -336,7 +338,20 @@ internal sealed class ResizeProbeService
         if (target.Width > MaxDeviceRouteDimension || target.Height > MaxDeviceRouteDimension)
         {
             throw new InvalidOperationException(
-                $"Resize probe target {target.Width}x{target.Height} exceeds the temporary safety limit of {MaxDeviceRouteDimension} pixels per dimension. Use dry-run first or a smaller scale.");
+                $"Capture target {target.Width}x{target.Height} exceeds the {MaxDeviceRouteDimension}px per-axis safety limit. Use a smaller scale.");
+        }
+    }
+
+    internal static void ValidateMutableRouteTarget(ResizeProbeTarget source, ResizeProbeTarget target)
+    {
+        if (target.Width > MaxDeviceRouteDimension || target.Height > MaxDeviceRouteDimension)
+        {
+            var maxSafeScale = CaptureScalePolicy.ComputeMaxSafeScale(
+                (int)Math.Min(source.Width, int.MaxValue),
+                (int)Math.Min(source.Height, int.MaxValue),
+                MaxDeviceRouteDimension);
+            throw new InvalidOperationException(
+                $"Capture target {target.Width}x{target.Height} exceeds the {MaxDeviceRouteDimension}px per-axis safety limit for {source.Width}x{source.Height}. Use {maxSafeScale.ToString("0.00", CultureInfo.InvariantCulture)}x or lower.");
         }
     }
 

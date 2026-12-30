@@ -1,9 +1,11 @@
 using System.Globalization;
+using BazookaLens.Diagnostics;
 
 namespace BazookaLens.Capture;
 
 internal static class CaptureScalePolicy
 {
+    public const double MinScale = 0.01;
     public const double DefaultScale = 2.0;
     public const double MaxScale = 4.0;
 
@@ -17,6 +19,24 @@ internal static class CaptureScalePolicy
     public static double Normalize(double scale)
     {
         return Math.Round(scale, 2, MidpointRounding.AwayFromZero);
+    }
+
+    public static double ComputeMaxSafeScale(
+        int viewportWidth,
+        int viewportHeight,
+        uint maxDimension = ResizeProbeService.MaxDeviceRouteDimension)
+    {
+        var vw = Math.Max(1, viewportWidth);
+        var vh = Math.Max(1, viewportHeight);
+        var largestDimension = (ulong)Math.Max(vw, vh);
+        var flooredHundredths = ((ulong)maxDimension * 100UL) / largestDimension;
+        var safeScale = flooredHundredths / 100.0;
+        return Math.Clamp(safeScale, MinScale, MaxScale);
+    }
+
+    public static bool ExceedsSafeScale(double scale, double maxSafeScale)
+    {
+        return scale > maxSafeScale + 1e-9;
     }
 
     public static bool IsValid(double scale, out string? error)

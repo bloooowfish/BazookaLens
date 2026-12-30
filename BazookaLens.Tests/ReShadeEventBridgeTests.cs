@@ -112,4 +112,168 @@ public sealed class ReShadeEventBridgeTests
 
         Assert.Equal("View=0x1111, Error=QueryInterface failed", result);
     }
+
+    [Fact]
+    public void GetUiStatusDoesNotRunSynchronousProbeAndDefaultsToViewportOnly()
+    {
+        var probeCount = 0;
+        var probe = new ReShadeExportProbe(
+            () =>
+            {
+                Interlocked.Increment(ref probeCount);
+                return [CreateReShadeCandidate()];
+            },
+            (_, exportName) => IsRequiredExport(exportName) ? (nint)0x2000 : nint.Zero,
+            (_, _) => { });
+
+        using var bridge = new ReShadeEventBridge(probe);
+
+        for (var i = 0; i < 10; i++)
+        {
+            var status = bridge.GetUiStatus();
+            Assert.Equal(ReShadeUiMode.ViewportOnly, status.Mode);
+            Assert.Equal("Capture: Viewport", status.ShortLabel);
+        }
+
+        Assert.Equal(0, Volatile.Read(ref probeCount));
+    }
+
+    [Fact]
+    public async Task TriggerBackgroundProbeCachesResultAtDebugLevelAndRefreshesOnlyWhenForced()
+    {
+        var probeCount = 0;
+        var detected = false;
+        var informationLogCount = 0;
+        var probe = new ReShadeExportProbe(
+            () =>
+            {
+                Interlocked.Increment(ref probeCount);
+                return Volatile.Read(ref detected) ? [CreateReShadeCandidate()] : [];
+            },
+            (_, exportName) => IsRequiredExport(exportName) ? (nint)0x2000 : nint.Zero,
+            (isInfo, _) =>
+            {
+                if (isInfo)
+                    Interlocked.Increment(ref informationLogCount);
+            });
+
+        using var bridge = new ReShadeEventBridge(probe);
+
+        await bridge.TriggerBackgroundProbe();
+
+        Assert.Equal(1, Volatile.Read(ref probeCount));
+        Assert.Equal(ReShadeUiMode.ViewportOnly, bridge.GetUiStatus().Mode);
+        Assert.Equal(0, Volatile.Read(ref informationLogCount));
+
+        // Subsequent non-forced triggers and repeated GetUiStatus reads do not re-probe.
+        Volatile.Write(ref detected, true);
+        await bridge.TriggerBackgroundProbe();
+        _ = bridge.GetUiStatus();
+        _ = bridge.GetUiStatus();
+
+        Assert.Equal(1, Volatile.Read(ref probeCount));
+        Assert.Equal(ReShadeUiMode.ViewportOnly, bridge.GetUiStatus().Mode);
+
+        // Explicit forceRefresh updates the cached status at Debug log level.
+        await bridge.TriggerBackgroundProbe(forceRefresh: true);
+
+        Assert.Equal(2, Volatile.Read(ref probeCount));
+        var refreshedStatus = bridge.GetUiStatus();
+        Assert.Equal(ReShadeUiMode.DetectedIdle, refreshedStatus.Mode);
+        Assert.Equal("ReShade: Ready", refreshedStatus.ShortLabel);
+        Assert.Equal(0, Volatile.Read(ref informationLogCount));
+    }
+
+    [Fact]
+    public async Task TriggerBackgroundProbeSingleFlightsConcurrentCallsAndIgnoresLateResultAfterDispose()
+    {
+        var probeCount = 0;
+        using var probeStarted = new ManualResetEventSlim(false);
+        using var releaseProbe = new ManualResetEventSlim(false);
+
+        var probe = new ReShadeExportProbe(
+            () =>
+            {
+                Interlocked.Increment(ref probeCount);
+                probeStarted.Set();
+                Assert.True(releaseProbe.Wait(TimeSpan.FromSeconds(5)));
+                return [CreateReShadeCandidate()];
+            },
+            (_, exportName) => IsRequiredExport(exportName) ? (nint)0x2000 : nint.Zero,
+            (_, _) => { });
+
+        var bridge = new ReShadeEventBridge(probe);
+        try
+        {
+            var firstTask = bridge.TriggerBackgroundProbe();
+            Assert.True(probeStarted.Wait(TimeSpan.FromSeconds(5)));
+
+            // Non-blocking status check and deduplicated in-flight triggers.
+            Assert.Equal(ReShadeUiMode.ViewportOnly, bridge.GetUiStatus().Mode);
+            var secondTask = bridge.TriggerBackgroundProbe();
+            var forcedTask = bridge.TriggerBackgroundProbe(forceRefresh: true);
+
+            Assert.Same(firstTask, secondTask);
+            Assert.Same(firstTask, forcedTask);
+            Assert.Equal(1, Volatile.Read(ref probeCount));
+
+            bridge.Dispose();
+            releaseProbe.Set();
+            await firstTask;
+
+            // Late probe result after disposal must not update cached status or start new probes.
+            Assert.Equal(ReShadeUiMode.ViewportOnly, bridge.GetUiStatus().Mode);
+            await bridge.TriggerBackgroundProbe(forceRefresh: true);
+            Assert.Equal(1, Volatile.Read(ref probeCount));
+        }
+        finally
+        {
+            releaseProbe.Set();
+            bridge.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task TriggerBackgroundProbeHandlesErrorsGracefullyAndAllowsRetry()
+    {
+        var attempt = 0;
+        var probe = new ReShadeExportProbe(
+            () =>
+            {
+                if (Interlocked.Increment(ref attempt) == 1)
+                    throw new InvalidOperationException("Simulated module scan failure.");
+
+                return [CreateReShadeCandidate()];
+            },
+            (_, exportName) => IsRequiredExport(exportName) ? (nint)0x2000 : nint.Zero,
+            (_, _) => { });
+
+        using var bridge = new ReShadeEventBridge(probe);
+
+        await bridge.TriggerBackgroundProbe();
+
+        Assert.Equal(1, Volatile.Read(ref attempt));
+        Assert.Equal(ReShadeUiMode.ViewportOnly, bridge.GetUiStatus().Mode);
+
+        await bridge.TriggerBackgroundProbe();
+
+        Assert.Equal(2, Volatile.Read(ref attempt));
+        Assert.Equal(ReShadeUiMode.DetectedIdle, bridge.GetUiStatus().Mode);
+    }
+
+    private static ReShadeModuleCandidate CreateReShadeCandidate()
+        => new(
+            "dxgi.dll",
+            @"C:\Game\dxgi.dll",
+            (nint)0x1000,
+            "ReShade",
+            "ReShade",
+            "crosire",
+            "dxgi.dll");
+
+    private static bool IsRequiredExport(string exportName)
+        => exportName is "ReShadeRegisterAddon"
+            or "ReShadeUnregisterAddon"
+            or "ReShadeRegisterEvent"
+            or "ReShadeUnregisterEvent";
 }

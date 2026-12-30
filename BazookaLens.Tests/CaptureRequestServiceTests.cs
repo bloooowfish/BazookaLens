@@ -214,7 +214,7 @@ public sealed class CaptureRequestServiceTests
             {
                 events.Add($"capture:suppressed={controller.IsSuppressed}:scope={scopeActive}:windowOpen={window.IsOpen}");
                 Assert.True(controller.IsSuppressed);
-                Assert.False(window.IsOpen);
+                Assert.True(window.IsOpen);
                 Assert.True(scopeActive);
                 if (shouldThrow)
                     throw new InvalidOperationException("boom");
@@ -226,13 +226,13 @@ public sealed class CaptureRequestServiceTests
             {
                 events.Add($"enter:suppressed={controller.IsSuppressed}:windowOpen={window.IsOpen}");
                 Assert.True(controller.IsSuppressed);
-                Assert.False(window.IsOpen);
+                Assert.True(window.IsOpen);
                 scopeActive = true;
                 return new ActionDisposable(() =>
                 {
                     events.Add($"exit:suppressed={controller.IsSuppressed}:windowOpen={window.IsOpen}");
                     Assert.True(controller.IsSuppressed);
-                    Assert.False(window.IsOpen);
+                    Assert.True(window.IsOpen);
                     scopeActive = false;
                 });
             });

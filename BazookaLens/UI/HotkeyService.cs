@@ -26,17 +26,46 @@ internal sealed class HotkeyService
 
     public static bool IsPressed(KeyboardShortcut? shortcut, IReadOnlyCollection<VirtualKey> pressedKeys)
     {
-        if (shortcut is null)
+        if (shortcut is null || shortcut.Keys.Count == 0)
             return false;
 
-        var normalizedPressedKeys = pressedKeys
-            .Where(KeyboardShortcutValidator.IsKeyboardKey)
-            .Select(KeyboardShortcutValidator.NormalizeKey)
-            .Distinct()
-            .ToArray();
+        var requiredModifiers = new HashSet<VirtualKey>();
+        VirtualKey? triggerKey = null;
+        foreach (var rawKey in shortcut.Keys)
+        {
+            var normalizedKey = KeyboardShortcutValidator.NormalizeKey(rawKey);
+            if (KeyboardShortcutValidator.IsModifier(normalizedKey))
+            {
+                requiredModifiers.Add(normalizedKey);
+            }
+            else
+            {
+                if (triggerKey.HasValue)
+                    return false;
 
-        return normalizedPressedKeys.Length == shortcut.Keys.Count
-            && shortcut.Keys.All(normalizedPressedKeys.Contains);
+                triggerKey = normalizedKey;
+            }
+        }
+
+        if (!triggerKey.HasValue)
+            return false;
+
+        var pressedModifiers = new HashSet<VirtualKey>();
+        var pressedNonModifiers = new HashSet<VirtualKey>();
+        foreach (var key in pressedKeys)
+        {
+            if (!KeyboardShortcutValidator.IsKeyboardKey(key))
+                continue;
+
+            var normalizedKey = KeyboardShortcutValidator.NormalizeKey(key);
+            if (KeyboardShortcutValidator.IsModifier(normalizedKey))
+                pressedModifiers.Add(normalizedKey);
+            else
+                pressedNonModifiers.Add(normalizedKey);
+        }
+
+        return pressedModifiers.SetEquals(requiredModifiers)
+            && pressedNonModifiers.Contains(triggerKey.Value);
     }
 
     public static bool ShouldTrigger(

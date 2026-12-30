@@ -46,22 +46,38 @@ internal sealed class ReShadeExportProbe
         "ReShadeUnregisterEvent",
     ];
 
-    public ReShadeExportProbeResult Probe()
+    private readonly Func<IEnumerable<ReShadeModuleCandidate>> moduleProvider;
+    private readonly Func<nint, string, nint> getProcAddress;
+    private readonly Action<bool, string>? logCallback;
+
+    public ReShadeExportProbe()
+        : this(EnumerateCurrentProcessModules, NativeMethods.GetProcAddress, logCallback: null)
     {
-        PluginServices.Log.Debug("Starting ReShade export probe.");
+    }
 
-        var modules = Process.GetCurrentProcess()
-            .Modules
-            .Cast<ProcessModule>()
-            .Select(ToModuleCandidate)
-            .ToArray();
+    internal ReShadeExportProbe(
+        Func<IEnumerable<ReShadeModuleCandidate>> moduleProvider,
+        Func<nint, string, nint> getProcAddress,
+        Action<bool, string>? logCallback = null)
+    {
+        this.moduleProvider = moduleProvider ?? throw new ArgumentNullException(nameof(moduleProvider));
+        this.getProcAddress = getProcAddress ?? throw new ArgumentNullException(nameof(getProcAddress));
+        this.logCallback = logCallback;
+    }
 
-        PluginServices.Log.Information("ReShade export probe scanning all process modules: Count={ModuleCount}", modules.Length);
-        var result = ProbeModules(modules, NativeMethods.GetProcAddress);
+    public ReShadeExportProbeResult Probe(bool logAtInformation = true)
+    {
+        this.LogProbeMessage(logAtInformation: false, "Starting ReShade export probe.");
+
+        var modules = this.moduleProvider().ToArray();
+
+        this.LogProbeMessage(logAtInformation, "ReShade export probe scanning all process modules: Count={ModuleCount}", modules.Length);
+        var result = ProbeModules(modules, this.getProcAddress);
 
         foreach (var candidate in result.CandidateModules)
         {
-            PluginServices.Log.Information(
+            this.LogProbeMessage(
+                logAtInformation,
                 "ReShade module candidate scanned: Name={ModuleName}, Path={ModulePath}, Base={BaseAddress}, Product={ProductName}, Description={FileDescription}, Company={CompanyName}, OriginalFilename={OriginalFilename}, LooksLikeReShade={LooksLikeReShade}, FoundExports={FoundExports}",
                 candidate.ModuleName,
                 candidate.ModulePath ?? "<module-path-null>",
@@ -76,7 +92,8 @@ internal sealed class ReShadeExportProbe
 
         if (result.Detected)
         {
-            PluginServices.Log.Information(
+            this.LogProbeMessage(
+                logAtInformation,
                 "ReShade addon exports detected: Module={ModuleName}, Path={ModulePath}, ScannedModules={ScannedModuleCount}",
                 result.ModuleName ?? "<module-name-null>",
                 result.ModulePath ?? "<module-path-null>",
@@ -84,18 +101,47 @@ internal sealed class ReShadeExportProbe
         }
         else if (result.CandidateModules.Any(candidate => candidate.LooksLikeReShade))
         {
-            PluginServices.Log.Information(
+            this.LogProbeMessage(
+                logAtInformation,
                 "ReShade runtime candidate was found, but all required addon exports were not detected: ScannedModules={ScannedModuleCount}",
                 result.ScannedModuleCount);
         }
         else
         {
-            PluginServices.Log.Information(
+            this.LogProbeMessage(
+                logAtInformation,
                 "ReShade export probe did not find addon exports or ReShade module metadata: ScannedModules={ScannedModuleCount}",
                 result.ScannedModuleCount);
         }
 
         return result;
+    }
+
+    private void LogProbeMessage(bool logAtInformation, string messageTemplate, params object[] values)
+    {
+        if (this.logCallback is not null)
+        {
+            this.logCallback(logAtInformation, messageTemplate);
+            return;
+        }
+
+        var log = PluginServices.Log;
+        if (log is null)
+            return;
+
+        if (logAtInformation)
+            log.Information(messageTemplate, values);
+        else
+            log.Debug(messageTemplate, values);
+    }
+
+    private static IReadOnlyList<ReShadeModuleCandidate> EnumerateCurrentProcessModules()
+    {
+        using var process = Process.GetCurrentProcess();
+        return process.Modules
+            .Cast<ProcessModule>()
+            .Select(ToModuleCandidate)
+            .ToArray();
     }
 
     public string Format()

@@ -95,7 +95,23 @@ internal sealed class CaptureCoordinator
                     var target = scaled ? ResizeProbeTarget.FromScale(source.Width, source.Height, originalOptions.Scale) : source;
                     resolvedTarget = target;
                     if (scaled)
-                        ResizeProbeService.ValidateMutableRouteTarget(target);
+                    {
+                        ResizeProbeService.ValidateMutableRouteTarget(source, target);
+                        if (originalOptions.Region is { } sourceRegion)
+                        {
+                            if (source.Width == 0 || source.Height == 0 || source.Width > int.MaxValue || source.Height > int.MaxValue)
+                                throw new InvalidOperationException($"Capture source {source.Width}x{source.Height} exceeds supported viewport dimensions.");
+
+                            _ = sourceRegion.ToUv((int)source.Width, (int)source.Height);
+                            var boundedCaptureOptions = CreateScaledCaptureOptions(originalOptions, target);
+                            if (boundedCaptureOptions.Region != captureOptions.Region)
+                            {
+                                captureOptions = boundedCaptureOptions;
+                                preparedSave = this.viewportCaptureService.PrepareSave(captureOptions);
+                            }
+                        }
+                    }
+
                     ValidateCaptureRegionAgainstTarget(captureOptions, target);
                     cancellationToken.ThrowIfCancellationRequested();
                     this.progressState?.BeginCapture((int)source.Width, (int)source.Height, (int)target.Width, (int)target.Height);
@@ -307,6 +323,19 @@ internal sealed class CaptureCoordinator
     private static CaptureOptions CreateScaledCaptureOptions(CaptureOptions options)
     {
         var scaledRegion = options.Region?.Scale(options.Scale);
+        return options with
+        {
+            Region = scaledRegion,
+            Scale = 1.0,
+        };
+    }
+
+    private static CaptureOptions CreateScaledCaptureOptions(CaptureOptions options, ResizeProbeTarget target)
+    {
+        if (target.Width == 0 || target.Height == 0 || target.Width > int.MaxValue || target.Height > int.MaxValue)
+            throw new InvalidOperationException($"Scaled capture target {target.Width}x{target.Height} exceeds supported viewport dimensions.");
+
+        var scaledRegion = options.Region?.ScaleWithin(options.Scale, (int)target.Width, (int)target.Height);
         return options with
         {
             Region = scaledRegion,

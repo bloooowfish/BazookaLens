@@ -61,6 +61,8 @@ internal sealed class RegionOverlayWindow : Window, IDisposable
         this.RespectCloseHotkey = false;
         this.AllowClickthrough = false;
         this.IsClickthrough = false;
+        this.DisableFadeInFadeOut = true;
+        this.DisableWindowSounds = true;
     }
 
     public bool IsSuppressed => this.ownUiSuppressionController.IsSuppressed;

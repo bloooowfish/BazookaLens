@@ -182,6 +182,8 @@ public sealed class Plugin : IDalamudPlugin
             HelpMessage = "Open Bazooka Lens. Use /blens help for commands.",
         });
 
+        this.reShadeEventBridge.TriggerBackgroundProbe();
+
         Log.Information("Bazooka Lens initialized and command registered: {CommandName}", CommandName);
     }
 

@@ -72,6 +72,8 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
         this.RespectCloseHotkey = false;
         this.AllowClickthrough = true;
         this.IsClickthrough = true;
+        this.DisableFadeInFadeOut = true;
+        this.DisableWindowSounds = true;
         this.IsOpen = true;
     }
 

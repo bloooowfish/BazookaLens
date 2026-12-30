@@ -153,4 +153,113 @@ public sealed class CaptureOutputSummaryTests
         Assert.True(summary.OutputHeight >= 1);
         Assert.True(summary.Scale > 0);
     }
+
+    [Theory]
+    [InlineData(3840, 2160, 2.13, 2.13, 8179, 4601)]
+    [InlineData(3440, 1440, 2.38, 2.38, 8187, 3427)]
+    [InlineData(2560, 1440, 3.20, 3.20, 8192, 4608)]
+    [InlineData(1920, 1080, 4.00, 4.00, 7680, 4320)]
+    public void ComputeAllowsScalesUpToMaxSafeScaleWithoutBlockingError(
+        int viewportWidth,
+        int viewportHeight,
+        double scale,
+        double expectedMaxSafeScale,
+        int expectedOutputWidth,
+        int expectedOutputHeight)
+    {
+        var summary = CaptureOutputSummary.Compute(
+            viewportWidth,
+            viewportHeight,
+            regionEnabled: false,
+            configuredRegion: null,
+            scale,
+            CaptureImageFormat.Png);
+
+        Assert.Equal(expectedMaxSafeScale, summary.MaxSafeScale, precision: 6);
+        Assert.False(summary.ExceedsDeviceLimit);
+        Assert.Null(summary.BlockingError);
+        Assert.Equal(expectedOutputWidth, summary.OutputWidth);
+        Assert.Equal(expectedOutputHeight, summary.OutputHeight);
+    }
+
+    [Fact]
+    public void ComputeReportsBlockingErrorWhenFullModeExceedsDeviceLimit()
+    {
+        var summary = CaptureOutputSummary.Compute(
+            viewportWidth: 3840,
+            viewportHeight: 2160,
+            regionEnabled: false,
+            configuredRegion: null,
+            scale: 2.5,
+            format: CaptureImageFormat.Png);
+
+        Assert.Equal(2.13, summary.MaxSafeScale, precision: 6);
+        Assert.True(summary.ExceedsDeviceLimit);
+        Assert.NotNull(summary.BlockingError);
+        Assert.Contains("9600x5400", summary.BlockingError, StringComparison.Ordinal);
+        Assert.Contains("8192", summary.BlockingError, StringComparison.Ordinal);
+        Assert.Contains("2.13x", summary.BlockingError, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ComputeReportsBlockingErrorInRegionModeWhenScaledViewportExceedsDeviceLimit()
+    {
+        var summary = CaptureOutputSummary.Compute(
+            viewportWidth: 3840,
+            viewportHeight: 2160,
+            regionEnabled: true,
+            configuredRegion: new CaptureRegion(100, 100, 500, 500),
+            scale: 2.5,
+            format: CaptureImageFormat.Png);
+
+        Assert.Equal(1250, summary.OutputWidth);
+        Assert.Equal(1250, summary.OutputHeight);
+        Assert.Equal(2.13, summary.MaxSafeScale, precision: 6);
+        Assert.True(summary.ExceedsDeviceLimit);
+        Assert.NotNull(summary.BlockingError);
+        Assert.Contains("9600x5400", summary.BlockingError, StringComparison.Ordinal);
+        Assert.Contains("2.13x", summary.BlockingError, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ComputeAllows1xCaptureWithoutDeviceResizeEvenOnUltraWideMultiMonitorViewport()
+    {
+        var nativeSummary = CaptureOutputSummary.Compute(
+            viewportWidth: 11520,
+            viewportHeight: 2160,
+            regionEnabled: false,
+            configuredRegion: null,
+            scale: 1.0,
+            format: CaptureImageFormat.Png);
+
+        Assert.False(nativeSummary.ExceedsDeviceLimit);
+        Assert.Null(nativeSummary.BlockingError);
+
+        var scaledSummary = CaptureOutputSummary.Compute(
+            viewportWidth: 11520,
+            viewportHeight: 2160,
+            regionEnabled: false,
+            configuredRegion: null,
+            scale: 1.5,
+            format: CaptureImageFormat.Png);
+
+        Assert.True(scaledSummary.ExceedsDeviceLimit);
+        Assert.NotNull(scaledSummary.BlockingError);
+    }
+
+    [Fact]
+    public void ComputeHandlesExtremeDownscaleEdgeRegionSafely()
+    {
+        var summary = CaptureOutputSummary.Compute(
+            viewportWidth: 2560,
+            viewportHeight: 1440,
+            regionEnabled: true,
+            configuredRegion: new CaptureRegion(2559, 1439, 1, 1),
+            scale: 0.01,
+            format: CaptureImageFormat.Png);
+
+        Assert.Equal(1, summary.OutputWidth);
+        Assert.Equal(1, summary.OutputHeight);
+        Assert.False(summary.ExceedsDeviceLimit);
+    }
 }
