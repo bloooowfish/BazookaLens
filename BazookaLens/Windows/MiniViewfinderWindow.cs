@@ -186,11 +186,31 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
 
         ImGui.SetNextWindowPos(position, ImGuiCond.Always);
 
+        var isRegionEditing = this.regionOverlayWindow?.IsOpen == true;
+        var isCountdownActive = this.countdownController?.IsActive == true;
+        var borderColor = isRegionEditing
+            ? BazookaLensTheme.ProgressBorder
+            : isCountdownActive
+                ? BazookaLensTheme.ScaleAlpha(BazookaLensTheme.InfoText, 0.65f)
+                : BazookaLensTheme.PillBorder;
+
         ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, BazookaLensTheme.Scaled(BazookaLensTheme.HudPillRounding, uiScale));
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, BazookaLensTheme.Scaled(new Vector2(8f, 6f), uiScale));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, BazookaLensTheme.Scaled(new Vector2(8f, 5f), uiScale));
         ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, MathF.Max(1f, uiScale));
+        ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, BazookaLensTheme.Scaled(BazookaLensTheme.ButtonRounding, uiScale));
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, BazookaLensTheme.Scaled(new Vector2(6f, 3f), uiScale));
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, BazookaLensTheme.Scaled(new Vector2(4f, 4f), uiScale));
+
         ImGui.PushStyleColor(ImGuiCol.WindowBg, BazookaLensTheme.PillFill);
-        ImGui.PushStyleColor(ImGuiCol.Border, BazookaLensTheme.PillBorder);
+        ImGui.PushStyleColor(ImGuiCol.Border, borderColor);
+        ImGui.PushStyleColor(ImGuiCol.Button, BazookaLensTheme.ControlFill);
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, BazookaLensTheme.ControlHovered);
+        ImGui.PushStyleColor(ImGuiCol.ButtonActive, BazookaLensTheme.ControlActive);
+        ImGui.PushStyleColor(ImGuiCol.FrameBg, BazookaLensTheme.InputFill);
+        ImGui.PushStyleColor(ImGuiCol.FrameBgHovered, BazookaLensTheme.InputHovered);
+        ImGui.PushStyleColor(ImGuiCol.FrameBgActive, BazookaLensTheme.InputActive);
+        ImGui.PushStyleColor(ImGuiCol.PopupBg, BazookaLensTheme.WindowBg);
+        ImGui.PushStyleColor(ImGuiCol.Text, BazookaLensTheme.PrimaryText);
         this.pushedStyles = true;
     }
 
@@ -199,8 +219,8 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
         if (!this.pushedStyles)
             return;
 
-        ImGui.PopStyleColor(2);
-        ImGui.PopStyleVar(3);
+        ImGui.PopStyleColor(10);
+        ImGui.PopStyleVar(6);
         this.pushedStyles = false;
     }
 
@@ -245,6 +265,8 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
         {
             this.DrawCountdownControls(summary, uiScale);
             ImGui.SameLine();
+            BazookaLensTheme.DrawVerticalDivider(uiScale);
+            ImGui.SameLine();
             this.DrawWindowActions();
         }
         else
@@ -261,6 +283,8 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
                 this.DrawIdleControls(summary, visibility, viewportWidth, viewportHeight, uiScale);
             }
 
+            ImGui.SameLine();
+            BazookaLensTheme.DrawVerticalDivider(uiScale);
             ImGui.SameLine();
             this.DrawWindowActions();
         }
@@ -311,6 +335,8 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
             return;
         }
 
+        ImGui.SameLine();
+        BazookaLensTheme.DrawVerticalDivider(uiScale);
         ImGui.SameLine();
         var preview = RegionAspectPreset.FormatDropdownPreview(region, this.configuration.AspectLock);
         ImGui.SetNextItemWidth(BazookaLensTheme.Scaled(84f, uiScale));
@@ -373,6 +399,8 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
         }
 
         ImGui.SameLine();
+        BazookaLensTheme.DrawVerticalDivider(uiScale);
+        ImGui.SameLine();
         var snapActive = this.configuration.RegionSnapEnabled;
         if (snapActive)
         {
@@ -432,6 +460,8 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
 
         if (availableWidth >= BazookaLensTheme.Scaled(760f, uiScale))
         {
+            ImGui.SameLine();
+            BazookaLensTheme.DrawVerticalDivider(uiScale);
             var scale = CaptureScalePolicy.Normalize(this.configuration.Scale);
             var scaled = scale > 0 ? region.Scale(scale) : region;
             var readoutText = string.Create(
@@ -472,6 +502,8 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip("Cancel self-timer before capture starts.");
 
+        ImGui.SameLine();
+        BazookaLensTheme.DrawVerticalDivider(uiScale);
         ImGui.SameLine();
         ImGui.AlignTextToFramePadding();
         ImGui.TextColored(
@@ -538,11 +570,12 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
         if (!shootEnabled)
             ImGui.BeginDisabled();
 
-        ImGui.PushStyleColor(ImGuiCol.Button, BazookaLensTheme.AccentPrimary);
-        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, BazookaLensTheme.AccentHovered);
-        ImGui.PushStyleColor(ImGuiCol.ButtonActive, BazookaLensTheme.AccentActive);
-        var clicked = ImGui.Button("Shoot##MiniShoot");
-        ImGui.PopStyleColor(3);
+        var clicked = ImGuiComponents.IconButtonWithText(
+            FontAwesomeIcon.Camera,
+            "Shoot##MiniShoot",
+            BazookaLensTheme.AccentPrimary,
+            BazookaLensTheme.AccentHovered,
+            BazookaLensTheme.AccentActive);
 
         if (!shootEnabled)
             ImGui.EndDisabled();
@@ -571,6 +604,8 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
     private void DrawCompletedControls(CaptureResult completed, float uiScale)
     {
         ImGui.SameLine();
+        BazookaLensTheme.DrawVerticalDivider(uiScale);
+        ImGui.SameLine();
         ImGui.AlignTextToFramePadding();
         var savedLabel = completed.OutputWidth > 0 && completed.OutputHeight > 0
             ? string.Create(CultureInfo.InvariantCulture, $"Saved {completed.OutputWidth}\u00D7{completed.OutputHeight}")
@@ -597,7 +632,7 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
         }
 
         ImGui.SameLine();
-        if (ImGui.SmallButton("Copy##MiniCopy"))
+        if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Copy, "Copy##MiniCopy"))
             this.outputActions.CopyFile(completed.OutputPath);
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip("Copy saved file to clipboard (CF_HDROP)");
@@ -606,8 +641,13 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
         var shareBusy = this.outputActions.IsExportingShareJpg || !this.outputActions.CanExportShareJpg;
         if (shareBusy)
             ImGui.BeginDisabled();
-        if (ImGui.SmallButton(this.outputActions.IsExportingShareJpg ? "Sharing...##MiniShare" : "Share JPG##MiniShare"))
+        if (ImGuiComponents.IconButtonWithText(
+            this.outputActions.IsExportingShareJpg ? FontAwesomeIcon.Spinner : FontAwesomeIcon.ShareAlt,
+            this.outputActions.IsExportingShareJpg ? "...##MiniShare" : "JPG##MiniShare"))
+        {
             this.outputActions.StartShareJpgExport(completed.OutputPath);
+        }
+
         if (shareBusy)
             ImGui.EndDisabled();
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
@@ -643,6 +683,8 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
 
         if (visibility.ShowScale)
         {
+            ImGui.SameLine();
+            BazookaLensTheme.DrawVerticalDivider(uiScale);
             if (this.configuration.Profiles.Count > 0 && visibility.ShowAspect)
             {
                 ImGui.SameLine();
@@ -655,6 +697,8 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
 
         if (visibility.ShowAspect)
         {
+            ImGui.SameLine();
+            BazookaLensTheme.DrawVerticalDivider(uiScale);
             ImGui.SameLine();
             RegionAndGuidesSectionRenderer.DrawAspectCombo(
                 "##MiniAspectCombo",
@@ -706,6 +750,8 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
 
         if (visibility.ShowGuide)
         {
+            ImGui.SameLine();
+            BazookaLensTheme.DrawVerticalDivider(uiScale);
             ImGui.SameLine();
             RegionAndGuidesSectionRenderer.DrawGuideModeCombo(
                 "##MiniGuideCombo",

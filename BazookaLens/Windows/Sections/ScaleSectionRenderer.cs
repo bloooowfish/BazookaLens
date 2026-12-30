@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.Numerics;
 using BazookaLens.Capture;
 using BazookaLens.Diagnostics;
 using BazookaLens.UI;
@@ -12,8 +13,9 @@ namespace BazookaLens.Windows.Sections;
 internal static class ScaleSectionRenderer
 {
     public const int CustomScaleInputLength = 16;
-    private const float LogicalCustomScaleInputWidth = 88f;
-    private const float LogicalTargetEdgeInputWidth = 96f;
+    private const float LogicalCustomScaleInputWidth = 60f;
+    private const float LogicalTargetEdgeInputWidth = 72f;
+    private const float LogicalModeButtonWidth = 26f;
 
     public static readonly (string Label, double Scale)[] ScalePresets =
     [
@@ -35,9 +37,15 @@ internal static class ScaleSectionRenderer
         ref bool textInputActive,
         CaptureOutputSummary? summary = null)
     {
-        DrawSectionHeader("SIZE");
+        var card = BazookaLensTheme.BeginSurfaceCard(uiScale, new Vector2(6f, 5f));
 
-        DrawSizeModeToggle(configuration, captureUiState, draftState);
+        var modeButtonWidth = BazookaLensTheme.Scaled(LogicalModeButtonWidth, uiScale);
+        var spacingX = ImGui.GetStyle().ItemSpacing.X;
+
+        DrawSizeModeToggle(configuration, captureUiState, draftState, modeButtonWidth);
+        ImGui.SameLine();
+
+        var remainingPresetWidth = MathF.Max(60f, card.InnerWidth - modeButtonWidth - spacingX);
 
         if (configuration.SizeMode == CaptureSizeMode.TargetLongEdge)
         {
@@ -47,48 +55,65 @@ internal static class ScaleSectionRenderer
                 viewportWidth,
                 viewportHeight,
                 maxSafeScale,
+                remainingPresetWidth,
+                card.InnerWidth,
                 uiScale,
                 ref textInputActive,
                 summary);
-            return;
+        }
+        else
+        {
+            DrawScaleControls(
+                configuration,
+                captureUiState,
+                draftState,
+                viewportWidth,
+                viewportHeight,
+                maxSafeScale,
+                remainingPresetWidth,
+                card.InnerWidth,
+                uiScale,
+                ref textInputActive);
         }
 
-        DrawScaleControls(
-            configuration,
-            captureUiState,
-            draftState,
-            viewportWidth,
-            viewportHeight,
-            maxSafeScale,
-            uiScale,
-            ref textInputActive);
+        BazookaLensTheme.EndSurfaceCard(in card);
     }
 
     private static void DrawSizeModeToggle(
         Configuration configuration,
         CaptureUiState captureUiState,
-        CaptureDraftState draftState)
+        CaptureDraftState draftState,
+        float buttonWidth)
     {
         var isScaleMode = configuration.SizeMode == CaptureSizeMode.Scale;
-        if (DrawModeButton("Scale##SizeModeScale", isScaleMode) && !isScaleMode)
-        {
-            configuration.SizeMode = CaptureSizeMode.Scale;
-            configuration.Save();
-            draftState.SyncScaleFromConfiguration(configuration.Scale, captureUiState);
-        }
+        var label = isScaleMode ? "S##SizeModeScale" : "T##SizeModeTarget";
+        ImGui.PushStyleColor(ImGuiCol.Text, BazookaLensTheme.SectionTitleText);
+        var clicked = ImGui.Button(label, new Vector2(buttonWidth, 0f));
+        ImGui.PopStyleColor();
 
-        ImGui.SameLine();
-        var isTargetMode = configuration.SizeMode == CaptureSizeMode.TargetLongEdge;
-        if (DrawModeButton("Target Long Edge##SizeModeTarget", isTargetMode) && !isTargetMode)
+        if (clicked)
         {
-            configuration.SizeMode = CaptureSizeMode.TargetLongEdge;
-            configuration.Save();
-            draftState.SyncTargetLongEdgeFromConfiguration(configuration.TargetLongEdge);
-            captureUiState.HasInvalidScaleDraft = false;
+            if (isScaleMode)
+            {
+                configuration.SizeMode = CaptureSizeMode.TargetLongEdge;
+                configuration.Save();
+                draftState.SyncTargetLongEdgeFromConfiguration(configuration.TargetLongEdge);
+                captureUiState.HasInvalidScaleDraft = false;
+            }
+            else
+            {
+                configuration.SizeMode = CaptureSizeMode.Scale;
+                configuration.Save();
+                draftState.SyncScaleFromConfiguration(configuration.Scale, captureUiState);
+            }
         }
 
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Specify desired output long edge in pixels (e.g. 3840, 5120, 7680); scale is solved automatically.");
+        {
+            ImGui.SetTooltip(isScaleMode
+                ? "Mode: Scale multiplier (click to switch to Target Long Edge px)"
+                : "Mode: Target Long Edge px (click to switch to Scale multiplier)");
+        }
     }
 
     private static void DrawScaleControls(
@@ -98,9 +123,16 @@ internal static class ScaleSectionRenderer
         int viewportWidth,
         int viewportHeight,
         double maxSafeScale,
+        float presetRowWidth,
+        float cardInnerWidth,
         float uiScale,
         ref bool textInputActive)
     {
+        var spacingX = ImGui.GetStyle().ItemSpacing.X;
+        var presetWidth = MathF.Max(
+            BazookaLensTheme.Scaled(32f, uiScale),
+            (presetRowWidth - (spacingX * (ScalePresets.Length - 1))) / ScalePresets.Length);
+
         for (var i = 0; i < ScalePresets.Length; i++)
         {
             if (i > 0)
@@ -112,14 +144,14 @@ internal static class ScaleSectionRenderer
                 draftState,
                 ScalePresets[i].Label,
                 ScalePresets[i].Scale,
+                presetWidth,
                 viewportWidth,
                 viewportHeight,
                 maxSafeScale);
         }
 
-        ImGui.AlignTextToFramePadding();
-        ImGui.TextUnformatted("Custom");
-        ImGui.SameLine();
+        // Row 2: compact Custom input on left + right-aligned Max safe scale.
+        var rowStartX = ImGui.GetCursorPosX();
         ImGui.SetNextItemWidth(BazookaLensTheme.Scaled(LogicalCustomScaleInputWidth, uiScale));
         var scaleText = draftState.CustomScaleText;
         var submitted = ImGui.InputText(
@@ -142,12 +174,20 @@ internal static class ScaleSectionRenderer
             draftState.TryCommitScaleDraft(configuration, maxSafeScale, captureUiState);
 
         ImGui.SameLine();
-        ImGui.TextColored(
-            BazookaLensTheme.MutedText,
-            string.Create(
-                CultureInfo.InvariantCulture,
-                $"x  (Max = {CaptureDraftState.FormatScale(maxSafeScale)}x @ {ResizeProbeService.MaxDeviceRouteDimension}px)"));
-        if (maxSafeScale < CaptureScalePolicy.MaxScale && ImGui.IsItemHovered())
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextColored(BazookaLensTheme.MutedText, "x");
+
+        var maxLabel = string.Create(CultureInfo.InvariantCulture, $"Max = {CaptureDraftState.FormatScale(maxSafeScale)}x");
+        var maxLabelWidth = ImGui.CalcTextSize(maxLabel).X;
+        var rightX = rowStartX + cardInnerWidth - maxLabelWidth;
+        if (rightX > ImGui.GetCursorPosX() + spacingX)
+            ImGui.SameLine(rightX);
+        else
+            ImGui.SameLine();
+
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextColored(BazookaLensTheme.MutedText, maxLabel);
+        if (ImGui.IsItemHovered())
         {
             ImGui.SetTooltip(
                 $"Limited by the {ResizeProbeService.MaxDeviceRouteDimension}px per-axis device cap on {viewportWidth}x{viewportHeight} (global max: {CaptureDraftState.FormatScale(CaptureScalePolicy.MaxScale)}x).");
@@ -167,20 +207,28 @@ internal static class ScaleSectionRenderer
         int viewportWidth,
         int viewportHeight,
         double maxSafeScale,
+        float presetRowWidth,
+        float cardInnerWidth,
         float uiScale,
         ref bool textInputActive,
         CaptureOutputSummary? summary)
     {
         draftState.SyncTargetLongEdgeIfClean(configuration);
 
-        for (var i = 0; i < TargetResolutionSolver.Presets.Length; i++)
+        var spacingX = ImGui.GetStyle().ItemSpacing.X;
+        var count = TargetResolutionSolver.Presets.Length;
+        var presetWidth = MathF.Max(
+            BazookaLensTheme.Scaled(48f, uiScale),
+            (presetRowWidth - (spacingX * (count - 1))) / count);
+
+        for (var i = 0; i < count; i++)
         {
             if (i > 0)
                 ImGui.SameLine();
 
             var (label, edge) = TargetResolutionSolver.Presets[i];
             var isActive = configuration.TargetLongEdge == edge;
-            if (DrawModeButton($"{label}px##TargetEdge_{edge}", isActive))
+            if (DrawModeButton($"{label}px##TargetEdge_{edge}", isActive, presetWidth))
             {
                 configuration.TargetLongEdge = edge;
                 configuration.Save();
@@ -188,9 +236,7 @@ internal static class ScaleSectionRenderer
             }
         }
 
-        ImGui.AlignTextToFramePadding();
-        ImGui.TextUnformatted("Long edge");
-        ImGui.SameLine();
+        var rowStartX = ImGui.GetCursorPosX();
         ImGui.SetNextItemWidth(BazookaLensTheme.Scaled(LogicalTargetEdgeInputWidth, uiScale));
         var targetEdge = draftState.TargetLongEdgeDraft;
         var submitted = ImGui.InputInt(
@@ -221,15 +267,30 @@ internal static class ScaleSectionRenderer
         var effectiveScale = summary?.Scale ?? solved.EffectiveScale;
 
         ImGui.SameLine();
+        ImGui.AlignTextToFramePadding();
         ImGui.TextColored(
             BazookaLensTheme.MutedText,
-            string.Create(
-                CultureInfo.InvariantCulture,
-                $"px  -> {CaptureDraftState.FormatScale(effectiveScale)}x (Max {CaptureDraftState.FormatScale(maxSafeScale)}x)"));
+            string.Create(CultureInfo.InvariantCulture, $"px \u2192 {CaptureDraftState.FormatScale(effectiveScale)}x"));
         if (ImGui.IsItemHovered())
         {
             ImGui.SetTooltip(
                 $"Range: {TargetResolutionSolver.MinTargetLongEdge}..{TargetResolutionSolver.MaxTargetLongEdge}px. Solved from active {(configuration.RegionEnabled ? "region" : "viewport")} long edge ({solved.SourceLongEdge}px).");
+        }
+
+        var maxLabel = string.Create(CultureInfo.InvariantCulture, $"Max = {CaptureDraftState.FormatScale(maxSafeScale)}x");
+        var maxLabelWidth = ImGui.CalcTextSize(maxLabel).X;
+        var rightX = rowStartX + cardInnerWidth - maxLabelWidth;
+        if (rightX > ImGui.GetCursorPosX() + spacingX)
+            ImGui.SameLine(rightX);
+        else
+            ImGui.SameLine();
+
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextColored(BazookaLensTheme.MutedText, maxLabel);
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.SetTooltip(
+                $"Limited by the {ResizeProbeService.MaxDeviceRouteDimension}px per-axis device cap on {viewportWidth}x{viewportHeight}.");
         }
 
         var capNotice = summary?.TargetCapNotice ?? solved.CapNotice;
@@ -241,7 +302,7 @@ internal static class ScaleSectionRenderer
         }
     }
 
-    private static bool DrawModeButton(string label, bool isActive)
+    private static bool DrawModeButton(string label, bool isActive, float width)
     {
         if (isActive)
         {
@@ -250,7 +311,7 @@ internal static class ScaleSectionRenderer
             ImGui.PushStyleColor(ImGuiCol.ButtonActive, BazookaLensTheme.AccentActive);
         }
 
-        var clicked = ImGui.Button(label);
+        var clicked = ImGui.Button(label, new Vector2(width, 0f));
 
         if (isActive)
             ImGui.PopStyleColor(3);
@@ -264,6 +325,7 @@ internal static class ScaleSectionRenderer
         CaptureDraftState draftState,
         string label,
         double scale,
+        float width,
         int viewportWidth,
         int viewportHeight,
         double maxSafeScale)
@@ -280,7 +342,7 @@ internal static class ScaleSectionRenderer
             ImGui.PushStyleColor(ImGuiCol.ButtonActive, BazookaLensTheme.AccentActive);
         }
 
-        var clicked = ImGui.Button($"{label}##ScalePreset_{label}");
+        var clicked = ImGui.Button($"{label}##ScalePreset_{label}", new Vector2(width, 0f));
 
         if (isActive)
             ImGui.PopStyleColor(3);
@@ -304,7 +366,6 @@ internal static class ScaleSectionRenderer
 
     internal static void DrawSectionHeader(string title)
     {
-        ImGui.Spacing();
         ImGui.TextColored(BazookaLensTheme.SectionTitleText, title);
     }
 }

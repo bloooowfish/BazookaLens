@@ -68,7 +68,7 @@ public sealed class ScaleUiTests
         var draftSource = ReadDraftStateSource();
 
         Assert.Contains("this.captureUiState.CanTriggerButtonCapture && !summary.ExceedsDeviceLimit", mainSource, StringComparison.Ordinal);
-        Assert.Contains("summary.BlockingError is { } blockingError", mainSource, StringComparison.Ordinal);
+        Assert.Contains("summary.BlockingError is { } shootBlockingError", mainSource, StringComparison.Ordinal);
         Assert.Contains("public override void OnClose()", mainSource, StringComparison.Ordinal);
         Assert.Contains("this.focusTracker.ClearSource(TextInputFocusTracker.MainWindowSource);", mainSource, StringComparison.Ordinal);
         Assert.Contains("this.draftState.ResetMainWindowDraftsOnClose(this.configuration, this.captureUiState);", mainSource, StringComparison.Ordinal);
@@ -119,11 +119,12 @@ public sealed class ScaleUiTests
         Assert.Contains("TargetCapNotice", scaleSource, StringComparison.Ordinal);
 
         var mainSource = ReadMainWindowSource();
+        var regionSource = ReadRepoFile("BazookaLens", "Windows", "Sections", "RegionAndGuidesSectionRenderer.cs");
         Assert.Contains("##MainProfileCombo", mainSource, StringComparison.Ordinal);
-        Assert.Contains("Save##ProfileSave", mainSource, StringComparison.Ordinal);
-        Assert.Contains("+##ProfileNew", mainSource, StringComparison.Ordinal);
-        Assert.Contains("Del##ProfileDelete", mainSource, StringComparison.Ordinal);
-        Assert.Contains("##MainCountdownTimer", mainSource, StringComparison.Ordinal);
+        Assert.Contains("ProfileSave", mainSource, StringComparison.Ordinal);
+        Assert.Contains("ProfileNew", mainSource, StringComparison.Ordinal);
+        Assert.Contains("ProfileDelete", mainSource, StringComparison.Ordinal);
+        Assert.Contains("##MainCountdownTimer", regionSource, StringComparison.Ordinal);
         Assert.Contains("countdownController", mainSource, StringComparison.Ordinal);
 
         var miniSource = ReadRepoFile("BazookaLens", "Windows", "MiniViewfinderWindow.cs");

@@ -241,8 +241,8 @@ public sealed class CaptureDraftStateTests
         var roundTrip = BazookaLensTheme.RgbaFromColor(new Vector4(1f, 0.5f, 0f, 1f));
         Assert.Equal(0xFF8000FFu, roundTrip);
 
-        Assert.Equal(114f, BazookaLensTheme.Scaled(BazookaLensTheme.FooterHeight, 1.5f), precision: 4);
-        Assert.Equal(38f, BazookaLensTheme.Scaled(BazookaLensTheme.FooterHeight, 0.1f), precision: 4);
+        Assert.Equal(BazookaLensTheme.FooterHeight * 1.5f, BazookaLensTheme.Scaled(BazookaLensTheme.FooterHeight, 1.5f), precision: 4);
+        Assert.Equal(BazookaLensTheme.FooterHeight * 0.5f, BazookaLensTheme.Scaled(BazookaLensTheme.FooterHeight, 0.1f), precision: 4);
         Assert.Equal(new Vector2(150f, 75f), BazookaLensTheme.Scaled(new Vector2(100f, 50f), 1.5f));
     }
 

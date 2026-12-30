@@ -14,8 +14,8 @@ public sealed class RegionUiTests
         var source = ReadRegionSectionSource();
         var fullIndex = source.IndexOf("Full##FrameModeFull", StringComparison.Ordinal);
         var regionIndex = source.IndexOf("Region##FrameModeRegion", StringComparison.Ordinal);
-        var editOverlayIndex = source.IndexOf("Edit Overlay##EditOverlay", StringComparison.Ordinal);
-        var previewToggleIndex = source.IndexOf("Preview##FramingPreview", StringComparison.Ordinal);
+        var editOverlayIndex = source.IndexOf("\"EditOverlay\"", StringComparison.Ordinal);
+        var previewToggleIndex = source.IndexOf("\"FramingPreview\"", StringComparison.Ordinal);
         var beginDisabledIndex = source.IndexOf("ImGui.BeginDisabled(!configuration.RegionEnabled)", StringComparison.Ordinal);
 
         Assert.True(fullIndex >= 0);
@@ -34,10 +34,10 @@ public sealed class RegionUiTests
         Assert.Contains("DrawAspectCombo(", source, StringComparison.Ordinal);
         Assert.Contains("FlipRegionAspect", source, StringComparison.Ordinal);
         Assert.Contains("LockRegionAspect", source, StringComparison.Ordinal);
-        Assert.Contains("Center##Region", source, StringComparison.Ordinal);
-        Assert.Contains("Reset 75%##Region", source, StringComparison.Ordinal);
-        Assert.Contains("Exact position (X / Y / W / H)###ExactPosition", source, StringComparison.Ordinal);
-        Assert.Contains("ImGui.InputInt(\"X##RegionX\", ref x, 0, 0, \"%d\", ImGuiInputTextFlags.EnterReturnsTrue)", source, StringComparison.Ordinal);
+        Assert.Contains("CenterRegion", source, StringComparison.Ordinal);
+        Assert.Contains("75%##Region", source, StringComparison.Ordinal);
+        Assert.Contains("X/Y##ExactPositionToggle", source, StringComparison.Ordinal);
+        Assert.Contains("ImGui.InputInt(\"##RegionX\", ref x, 0, 0, \"%d\", ImGuiInputTextFlags.EnterReturnsTrue)", source, StringComparison.Ordinal);
         Assert.Contains("draftState.CommitRegionDraft(configuration, viewportWidth, viewportHeight);", source, StringComparison.Ordinal);
         Assert.Contains("GoldenSpiralFlip", source, StringComparison.Ordinal);
 

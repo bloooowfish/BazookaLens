@@ -20,10 +20,10 @@ public sealed class SavePathUiTests
         Assert.Contains("BazookaLensTheme.FooterHeight", mainSource, StringComparison.Ordinal);
         Assert.Contains("LastCaptureFooterRenderer.Draw(", mainSource, StringComparison.Ordinal);
         Assert.Contains("ImGui.BeginChild(\"##LastCaptureFooter\"", footerSource, StringComparison.Ordinal);
-        Assert.Contains("Open##LastResult", footerSource, StringComparison.Ordinal);
-        Assert.Contains("Copy##LastResult", footerSource, StringComparison.Ordinal);
-        Assert.Contains("Share JPG##LastResult", footerSource, StringComparison.Ordinal);
-        Assert.Contains("Folder##LastResult", footerSource, StringComparison.Ordinal);
+        Assert.Contains("\"LastOpen\"", footerSource, StringComparison.Ordinal);
+        Assert.Contains("\"LastCopy\"", footerSource, StringComparison.Ordinal);
+        Assert.Contains("\"LastShareJpg\"", footerSource, StringComparison.Ordinal);
+        Assert.Contains("\"LastFolder\"", footerSource, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -32,6 +32,11 @@ public sealed class SavePathUiTests
         var settingsWindowSource = ReadSettingsWindowSource();
         var settingsSectionsSource = ReadSettingsSectionSource();
 
+        Assert.Contains("ImGui.BeginTabBar(\"##SettingsTabs\")", settingsSectionsSource, StringComparison.Ordinal);
+        Assert.Contains("Output##SettingsTabOutput", settingsSectionsSource, StringComparison.Ordinal);
+        Assert.Contains("Capture & Guides##SettingsTabCapture", settingsSectionsSource, StringComparison.Ordinal);
+        Assert.Contains("Feedback & Bar##SettingsTabFeedback", settingsSectionsSource, StringComparison.Ordinal);
+        Assert.Contains("Diagnostics##SettingsTabDiagnostics", settingsSectionsSource, StringComparison.Ordinal);
         Assert.Contains("FileDialogManager", settingsWindowSource, StringComparison.Ordinal);
         Assert.Contains("OpenFolderDialog", settingsWindowSource, StringComparison.Ordinal);
         Assert.Contains("FontAwesomeIcon.FolderOpen", settingsSectionsSource, StringComparison.Ordinal);

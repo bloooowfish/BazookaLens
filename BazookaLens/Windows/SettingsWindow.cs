@@ -17,9 +17,9 @@ namespace BazookaLens.Windows;
 
 internal sealed class SettingsWindow : Window, IDisposable
 {
-    private static readonly Vector2 InitialWindowSize = new(460f, 560f);
-    private static readonly Vector2 MinWindowSize = new(380f, 400f);
-    private static readonly Vector2 MaxWindowSize = new(720f, 980f);
+    private static readonly Vector2 InitialWindowSize = new(500f, 520f);
+    private static readonly Vector2 MinWindowSize = new(400f, 380f);
+    private static readonly Vector2 MaxWindowSize = new(760f, 980f);
 
     private readonly Configuration configuration;
     private readonly OwnUiSuppressionController ownUiSuppressionController;
@@ -35,6 +35,7 @@ internal sealed class SettingsWindow : Window, IDisposable
     private readonly Func<Task>? restoreDisplayAsync;
     private readonly Func<Task>? restoreUiAsync;
     private readonly Func<int, int, string>? buildDiagnosticReport;
+    private bool pushedWindowChrome;
 
     public SettingsWindow(
         Configuration configuration,
@@ -89,6 +90,21 @@ internal sealed class SettingsWindow : Window, IDisposable
     public override bool DrawConditions()
     {
         return !this.ownUiSuppressionController.IsSuppressed;
+    }
+
+    public override void PreDraw()
+    {
+        BazookaLensTheme.PushWindowChrome(BazookaLensTheme.UiScale);
+        this.pushedWindowChrome = true;
+    }
+
+    public override void PostDraw()
+    {
+        if (!this.pushedWindowChrome)
+            return;
+
+        BazookaLensTheme.PopWindowChrome();
+        this.pushedWindowChrome = false;
     }
 
     public override void Draw()

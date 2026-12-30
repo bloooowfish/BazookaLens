@@ -10,6 +10,8 @@ using BazookaLens.UI;
 using BazookaLens.UI.Actions;
 using BazookaLens.UI.Theme;
 using Dalamud.Bindings.ImGui;
+using Dalamud.Interface;
+using Dalamud.Interface.Components;
 using Dalamud.Interface.Textures;
 using Dalamud.Interface.Textures.TextureWraps;
 using Dalamud.Interface.Windowing;
@@ -93,6 +95,7 @@ internal sealed class CaptureLoupeWindow : Window, IDisposable
     private bool isDraggingCanvas;
     private Vector2 lastDragMousePos;
     private bool disposed;
+    private bool pushedWindowChrome;
 
     public CaptureLoupeWindow(
         Configuration configuration,
@@ -183,6 +186,21 @@ internal sealed class CaptureLoupeWindow : Window, IDisposable
         return !this.ownUiSuppressionController.IsSuppressed;
     }
 
+    public override void PreDraw()
+    {
+        BazookaLensTheme.PushWindowChrome(BazookaLensTheme.UiScale);
+        this.pushedWindowChrome = true;
+    }
+
+    public override void PostDraw()
+    {
+        if (!this.pushedWindowChrome)
+            return;
+
+        BazookaLensTheme.PopWindowChrome();
+        this.pushedWindowChrome = false;
+    }
+
     public override void Draw()
     {
         var uiScale = BazookaLensTheme.UiScale;
@@ -211,6 +229,9 @@ internal sealed class CaptureLoupeWindow : Window, IDisposable
 
     private void DrawToolbar(CaptureHistoryEntry entry, float uiScale)
     {
+        var rowStart = ImGui.GetCursorScreenPos();
+        var availRight = rowStart.X + ImGui.GetContentRegionAvail().X;
+
         // Zoom toggles: Fit / 100% / 200%
         this.DrawZoomToggleButton("Fit##LoupeZoomFit", LoupeZoomMode.Fit);
         ImGui.SameLine();
@@ -221,7 +242,9 @@ internal sealed class CaptureLoupeWindow : Window, IDisposable
         // Optional Before (RAW) / After toggle when companion raw file exists.
         if (!string.IsNullOrWhiteSpace(entry.RawFilePath) && this.historyService.RawExistsOnDisk(entry.Id))
         {
-            ImGui.SameLine(0f, BazookaLensTheme.Scaled(12f, uiScale));
+            ImGui.SameLine();
+            BazookaLensTheme.DrawVerticalDivider(uiScale);
+            ImGui.SameLine();
             if (this.DrawModeToggleButton("After##LoupeAfter", !this.viewingRaw))
             {
                 this.viewingRaw = false;
@@ -240,11 +263,32 @@ internal sealed class CaptureLoupeWindow : Window, IDisposable
             ? entry.RawFilePath
             : entry.FilePath;
 
-        // Actions: Copy, Share JPG, Folder
-        ImGui.SameLine(0f, BazookaLensTheme.Scaled(12f, uiScale));
+        // Right-aligned uniform-height action buttons: Copy, Share JPG, Folder.
+        var style = ImGui.GetStyle();
+        var iconReserve = BazookaLensTheme.Scaled(18f, uiScale);
+        var shareLabel = this.outputActions.IsExportingShareJpg ? "Sharing..." : "Share JPG";
+        var actionsWidth =
+            (ImGui.CalcTextSize("Copy").X + iconReserve + (style.FramePadding.X * 2f)) +
+            style.ItemSpacing.X +
+            (ImGui.CalcTextSize(shareLabel).X + iconReserve + (style.FramePadding.X * 2f)) +
+            style.ItemSpacing.X +
+            (ImGui.CalcTextSize("Folder").X + iconReserve + (style.FramePadding.X * 2f));
+
+        var leftEndX = ImGui.GetItemRectMax().X;
+        if (leftEndX + style.ItemSpacing.X + BazookaLensTheme.Scaled(14f, uiScale) + actionsWidth <= availRight)
+        {
+            ImGui.SetCursorScreenPos(new Vector2(availRight - actionsWidth, rowStart.Y));
+        }
+        else
+        {
+            ImGui.SameLine();
+            BazookaLensTheme.DrawVerticalDivider(uiScale);
+            ImGui.SameLine();
+        }
+
         var existsOnDisk = File.Exists(currentPath);
         ImGui.BeginDisabled(!existsOnDisk);
-        if (ImGui.SmallButton("Copy##LoupeCopy"))
+        if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Copy, "Copy##LoupeCopy"))
             this.outputActions.CopyFile(currentPath);
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
             ImGui.SetTooltip("Copy file to clipboard (CF_HDROP)");
@@ -253,8 +297,13 @@ internal sealed class CaptureLoupeWindow : Window, IDisposable
         var shareBusy = this.outputActions.IsExportingShareJpg || !this.outputActions.CanExportShareJpg;
         if (shareBusy && existsOnDisk)
             ImGui.BeginDisabled();
-        if (ImGui.SmallButton(this.outputActions.IsExportingShareJpg ? "Sharing...##LoupeShare" : "Share JPG##LoupeShare"))
+        if (ImGuiComponents.IconButtonWithText(
+            this.outputActions.IsExportingShareJpg ? FontAwesomeIcon.Spinner : FontAwesomeIcon.ShareAlt,
+            this.outputActions.IsExportingShareJpg ? "Sharing...##LoupeShare" : "Share JPG##LoupeShare"))
+        {
             this.outputActions.StartShareJpgExport(currentPath);
+        }
+
         if (shareBusy && existsOnDisk)
             ImGui.EndDisabled();
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
@@ -262,12 +311,12 @@ internal sealed class CaptureLoupeWindow : Window, IDisposable
         ImGui.EndDisabled();
 
         ImGui.SameLine();
-        if (ImGui.SmallButton("Folder##LoupeFolder"))
+        if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.FolderOpen, "Folder##LoupeFolder"))
             this.outputActions.OpenFolderSelectingFile(currentPath);
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip("Open folder and select file in Explorer");
 
-        // Header metadata line: dimensions · size · preset · file name
+        // Two-tone metadata line: bright resolution + muted file metadata (+ info RAW badge).
         var formatLabel = entry.Format switch
         {
             CaptureImageFormat.Jpeg => "JPEG",
@@ -275,11 +324,18 @@ internal sealed class CaptureLoupeWindow : Window, IDisposable
             _ => "PNG",
         };
         var presetSuffix = string.IsNullOrWhiteSpace(entry.PresetName) ? string.Empty : $" \u00B7 {entry.PresetName}";
-        var rawSuffix = this.viewingRaw ? " \u00B7 [RAW Before Effects]" : string.Empty;
-        var headerInfo = string.Create(
-            CultureInfo.InvariantCulture,
-            $"{entry.Width}\u00D7{entry.Height} \u00B7 {formatLabel} \u00B7 {RecentCapturesWindow.FormatFileSize(entry.FileSizeBytes)}{presetSuffix}{rawSuffix} \u00B7 {Path.GetFileName(currentPath)}");
-        ImGui.TextColored(BazookaLensTheme.MutedText, headerInfo);
+        ImGui.TextColored(
+            BazookaLensTheme.PrimaryText,
+            string.Create(CultureInfo.InvariantCulture, $"{entry.Width}\u00D7{entry.Height}"));
+        ImGui.SameLine(0f, BazookaLensTheme.Scaled(4f, uiScale));
+        ImGui.TextColored(
+            BazookaLensTheme.MutedText,
+            $"\u00B7 {formatLabel} \u00B7 {RecentCapturesWindow.FormatFileSize(entry.FileSizeBytes)}{presetSuffix} \u00B7 {Path.GetFileName(currentPath)}");
+        if (this.viewingRaw)
+        {
+            ImGui.SameLine(0f, BazookaLensTheme.Scaled(6f, uiScale));
+            ImGui.TextColored(BazookaLensTheme.InfoText, "[RAW Before Effects]");
+        }
     }
 
     private void DrawZoomToggleButton(string label, LoupeZoomMode mode)
@@ -301,7 +357,7 @@ internal sealed class CaptureLoupeWindow : Window, IDisposable
             ImGui.PushStyleColor(ImGuiCol.ButtonActive, BazookaLensTheme.AccentActive);
         }
 
-        var clicked = ImGui.SmallButton(label);
+        var clicked = ImGui.Button(label);
         if (active)
             ImGui.PopStyleColor(3);
         return clicked;
@@ -399,7 +455,9 @@ internal sealed class CaptureLoupeWindow : Window, IDisposable
             var margin = BazookaLensTheme.Scaled(8f, uiScale);
             var pillMin = canvasPos + canvasSize - pillSize - new Vector2(margin, margin);
             var pillMax = pillMin + pillSize;
-            drawList.AddRectFilled(pillMin, pillMax, ImGui.GetColorU32(BazookaLensTheme.PillFill), BazookaLensTheme.Scaled(4f, uiScale));
+            var pillRounding = BazookaLensTheme.Scaled(BazookaLensTheme.ButtonRounding, uiScale);
+            drawList.AddRectFilled(pillMin, pillMax, ImGui.GetColorU32(BazookaLensTheme.PillFill), pillRounding);
+            drawList.AddRect(pillMin, pillMax, ImGui.GetColorU32(BazookaLensTheme.PillBorder), pillRounding, ImDrawFlags.None, 1f);
             drawList.AddText(pillMin + pad, ImGui.GetColorU32(BazookaLensTheme.MutedText), zoomLabel);
         }
         else if (loading)
