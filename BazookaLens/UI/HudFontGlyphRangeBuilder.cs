@@ -9,6 +9,7 @@ internal static class HudFontGlyphRangeBuilder
 {
     public const float BakedScaleMultiplier = 3f;
     public const float MinViewportScaleForHighRes = 1.05f;
+    public const float UpscaledHudTextBoost = 1.15f;
 
     private static readonly char[] ExtraHudSymbols =
     [
@@ -86,6 +87,18 @@ internal static class HudFontGlyphRangeBuilder
             ? 17f
             : defaultFontSizePx;
         return Math.Clamp(safeBase, 10f, 32f) * BakedScaleMultiplier;
+    }
+
+    public static float ComputeEffectiveHudFontSize(float defaultFontSize, float fontWindowScale)
+    {
+        var safeBase = float.IsNaN(defaultFontSize) || float.IsInfinity(defaultFontSize) || defaultFontSize <= 0f
+            ? 17f
+            : defaultFontSize;
+        var safeScale = float.IsNaN(fontWindowScale) || float.IsInfinity(fontWindowScale) || fontWindowScale <= 0f
+            ? 1f
+            : fontWindowScale;
+        var boost = safeScale >= MinViewportScaleForHighRes ? UpscaledHudTextBoost : 1f;
+        return safeBase * safeScale * boost;
     }
 
     public static float ComputeRenderWindowFontScale(float targetFontSize, float activeFontNativeSize)

@@ -357,14 +357,15 @@ public sealed class Plugin : IDalamudPlugin
             {
                 var sizePx = HudFontGlyphRangeBuilder.ComputeBakedFontSizePx(uiBuilder.FontDefaultSizePx);
                 tk.AddDalamudAssetFont(
-                    DalamudAsset.NotoSansCjkRegular,
+                    DalamudAsset.NotoSansCjkMedium,
                     new SafeFontConfig
                     {
-                        FontNo = 3, // Korean Noto Sans CJK (includes ASCII, punctuation, and Hangul)
+                        FontNo = 3, // Korean Noto Sans CJK Medium (thicker stems resist DXGI downscale drop-out)
                         SizePx = sizePx,
                         OversampleH = 2,
                         OversampleV = 1,
                         PixelSnapH = false,
+                        RasterizerMultiply = 1.15f,
                         GlyphRanges = glyphRanges,
                     });
             }));

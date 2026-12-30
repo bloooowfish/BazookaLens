@@ -84,5 +84,9 @@ public sealed class HudFontGlyphRangeBuilderTests
         Assert.Equal(1.0f, HudFontGlyphRangeBuilder.ComputeRenderWindowFontScale(51f, 51f), precision: 4);
         Assert.Equal(1.0f, HudFontGlyphRangeBuilder.ComputeRenderWindowFontScale(20f, 0f), precision: 4);
         Assert.Equal(1.0f, HudFontGlyphRangeBuilder.ComputeRenderWindowFontScale(float.NaN, 51f), precision: 4);
+
+        Assert.Equal(17f, HudFontGlyphRangeBuilder.ComputeEffectiveHudFontSize(17f, 1.0f), precision: 4);
+        Assert.Equal(17f * 1.5f * 1.15f, HudFontGlyphRangeBuilder.ComputeEffectiveHudFontSize(17f, 1.5f), precision: 4);
+        Assert.Equal(17f * 2.0f * 1.15f, HudFontGlyphRangeBuilder.ComputeEffectiveHudFontSize(17f, 2.0f), precision: 4);
     }
 }

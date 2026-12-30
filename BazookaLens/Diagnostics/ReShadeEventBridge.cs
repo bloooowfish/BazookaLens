@@ -926,6 +926,21 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
                 return;
             }
 
+            var recovery = Volatile.Read(ref this.pendingRecovery);
+            if (recovery is not null && ReShadeRuntimeDofReader.MatchesWindow(runtime, recovery.Window))
+            {
+                if (!ReShadeRuntimeDofReader.EffectsEnabled(runtime))
+                {
+                    lock (this.gate)
+                        this.lastEffectsEnabled = false;
+                    if (ReferenceEquals(Interlocked.CompareExchange(ref this.pendingRecovery, null, recovery), recovery))
+                        Volatile.Write(ref this.activePresetPathCallback, null);
+                    recovery.CompleteEffectsDisabled();
+                }
+
+                return;
+            }
+
             var nowMs = (long)Stopwatch.GetElapsedTime(0).TotalMilliseconds;
             var dirty = Volatile.Read(ref this.runtimeInspectionDirty) != 0;
             var lastPollMs = Interlocked.Read(ref this.lastRuntimePollTickMs);

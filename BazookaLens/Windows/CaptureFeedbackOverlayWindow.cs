@@ -339,15 +339,15 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
         var scaledBarHeight = ProgressBarHeight * geometryScale;
         var scaledBarRounding = ProgressBarRounding * geometryScale;
         var scaledTopMargin = TopHudMarginY * geometryScale;
-        var borderThickness = MathF.Max(1f, geometryScale);
+        var borderThickness = MathF.Max(1.5f, geometryScale * 1.25f);
         var maxPillWidth = Math.Clamp(viewportSize.X - (48f * geometryScale), 220f * geometryScale, MaxPillWidth * geometryScale);
         var maxContentWidth = MathF.Max(140f * geometryScale, maxPillWidth - (scaledPadding.X * 2f));
         var minContentWidth = MathF.Min(MinPillContentWidth * geometryScale, maxContentWidth);
 
         var defaultFont = ImGui.GetFont();
         var defaultFontSize = ImGui.GetFontSize();
-        var targetFontSize = defaultFontSize * fontWindowScale;
-        var targetStepperFontSize = targetFontSize * 0.88f;
+        var targetFontSize = HudFontGlyphRangeBuilder.ComputeEffectiveHudFontSize(defaultFontSize, fontWindowScale);
+        var targetStepperFontSize = targetFontSize * 0.94f;
 
         IDisposable? highResFontScope = null;
         var highResFont = default(ImFontPtr);
@@ -600,7 +600,7 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
         System.Collections.Generic.IReadOnlyList<CaptureProgressStep> steps)
     {
         var sepWidth = MeasureTextWithFont(font, nativeSize, targetFontSize, StepSeparator, wrapWidth: 0f).X;
-        var sepColor = ImGui.GetColorU32(BazookaLensTheme.ScaleAlpha(BazookaLensTheme.MutedText, 0.45f));
+        var sepColor = ImGui.GetColorU32(BazookaLensTheme.ScaleAlpha(BazookaLensTheme.MutedText, 0.58f));
         var x = startPos.X;
 
         for (var i = 0; i < steps.Count; i++)
@@ -616,7 +616,7 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
             {
                 CaptureStepStatus.Active => BazookaLensTheme.FrameBorder,
                 CaptureStepStatus.Completed => BazookaLensTheme.SuccessText,
-                _ => BazookaLensTheme.ScaleAlpha(BazookaLensTheme.MutedText, 0.50f),
+                _ => BazookaLensTheme.ScaleAlpha(BazookaLensTheme.MutedText, 0.64f),
             };
             drawList.AddText(font, targetFontSize, new Vector2(x, startPos.Y), ImGui.GetColorU32(stepColorVec), step.Label);
             x += MeasureTextWithFont(font, nativeSize, targetFontSize, step.Label, wrapWidth: 0f).X;

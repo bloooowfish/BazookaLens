@@ -133,6 +133,7 @@ internal sealed class CaptureCoordinator
         var resized = false;
         var uiHideAttempted = false;
         var usedPostEffects = false;
+        var reShadeEffectsDisabled = false;
         var shutterFired = false;
         CaptureRecovery? completedRecovery = null;
         nint window = 0;
@@ -302,6 +303,7 @@ internal sealed class CaptureCoordinator
                             catch (ReShadeEffectsDisabledException)
                             {
                                 usedPostEffects = false;
+                                reShadeEffectsDisabled = true;
                                 fellBackFromReShadeDisabled = true;
                                 PluginServices.Log.Information("Capture operation {OperationId} uses viewport because ReShade effects are disabled globally.", operationId);
                             }
@@ -351,11 +353,11 @@ internal sealed class CaptureCoordinator
                             this.progressState?.SetStage(CaptureProgressStage.RestoringResolution, Loc.Tf("hud.detail.restoring_resolution", source.Width, source.Height));
                             await PluginServices.Framework.RunOnFrameworkThread(() => ResizeProbeService.ApplyDeviceTarget(source)).ConfigureAwait(false);
                             var restored = await ResizeProbeService.WaitForPresentationTargetAsync(source, CancellationToken.None).ConfigureAwait(false);
-                            var waitForReShadeRecovery = usedPostEffects ||
-                                ReShadePostEffectsCapturePolicy.ShouldTryPostEffectsCaptureWithoutResize(originalOptions.Timing, this.reShadeEventBridge.IsActive);
+                            var waitForReShadeRecovery = !reShadeEffectsDisabled && (usedPostEffects ||
+                                ReShadePostEffectsCapturePolicy.ShouldTryPostEffectsCaptureWithoutResize(originalOptions.Timing, this.reShadeEventBridge.IsActive));
                             if (!restored.Reached)
                                 warnings.Add(Loc.T("capture.recovery.warn_display_not_restored"));
-                            else if (ShouldWaitForReShadeRestoreStabilization(waitForReShadeRecovery, this.reShadeEventBridge.IsActive, unloadToken))
+                            else if (ShouldWaitForReShadeRestoreStabilization(waitForReShadeRecovery, this.reShadeEventBridge.IsActive, unloadToken, reShadeEffectsDisabled))
                             {
                                 try
                                 {
@@ -554,23 +556,27 @@ internal sealed class CaptureCoordinator
     private static bool ShouldWaitForReShadeRestoreStabilization(
         bool usedPostEffectsCapture,
         bool reShadeBridgeActive,
-        CancellationToken unloadToken)
+        CancellationToken unloadToken,
+        bool reShadeEffectsDisabled = false)
     {
         return ShouldWaitForReShadeRestoreStabilization(
             usedPostEffectsCapture,
             reShadeBridgeActive,
             unloadToken,
-            PluginServices.Framework.IsFrameworkUnloading);
+            PluginServices.Framework.IsFrameworkUnloading,
+            reShadeEffectsDisabled);
     }
 
     internal static bool ShouldWaitForReShadeRestoreStabilization(
         bool usedPostEffectsCapture,
         bool reShadeBridgeActive,
         CancellationToken unloadToken,
-        bool isFrameworkUnloading)
+        bool isFrameworkUnloading,
+        bool reShadeEffectsDisabled = false)
     {
         return usedPostEffectsCapture &&
             reShadeBridgeActive &&
+            !reShadeEffectsDisabled &&
             !unloadToken.IsCancellationRequested &&
             !isFrameworkUnloading;
     }

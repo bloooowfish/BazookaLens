@@ -63,4 +63,17 @@ public sealed class ReShadeRecoveryRequestTests
         Assert.False(recovered);
         Assert.True(cleared);
     }
+
+    [Fact]
+    public async Task CompleteEffectsDisabledResolvesRecoveryImmediately()
+    {
+        var request = new ReShadeRecoveryRequest(new(1920, 1080), 0);
+        var cleared = false;
+
+        request.CompleteEffectsDisabled();
+        var recovered = await request.WaitAsync(() => cleared = true, TimeSpan.FromSeconds(5));
+
+        Assert.True(recovered);
+        Assert.True(cleared);
+    }
 }

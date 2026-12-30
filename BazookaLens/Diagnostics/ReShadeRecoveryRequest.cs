@@ -59,6 +59,11 @@ internal sealed class ReShadeRecoveryRequest(ReShadePostEffectsCaptureTarget tar
                 this.Completion.TrySetResult(true);
         }
     }
+
+    public void CompleteEffectsDisabled()
+    {
+        this.Completion.TrySetResult(true);
+    }
 }
 
 internal sealed class ReShadeUnavailableException(bool runtimeDetected) : InvalidOperationException(

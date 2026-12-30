@@ -115,6 +115,14 @@ public sealed class CaptureWorkflowTests
             reShadeBridgeActive: true,
             unloadToken: CancellationToken.None,
             isFrameworkUnloading: true));
+
+        // ReShade effects toggled off globally: skip waiting for finish_effects recovery.
+        Assert.False(CaptureCoordinator.ShouldWaitForReShadeRestoreStabilization(
+            usedPostEffectsCapture: true,
+            reShadeBridgeActive: true,
+            unloadToken: CancellationToken.None,
+            isFrameworkUnloading: false,
+            reShadeEffectsDisabled: true));
     }
 
     [Fact]
