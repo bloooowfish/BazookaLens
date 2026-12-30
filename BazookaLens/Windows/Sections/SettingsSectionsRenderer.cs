@@ -62,7 +62,7 @@ internal static class SettingsSectionsRenderer
         MiniBarDockEdge.Floating,
     ];
 
-    private static readonly ReShadeDiagnosticsSnapshot DefaultDiagnosticsSnapshot = new(
+    private static ReShadeDiagnosticsSnapshot CreateDefaultDiagnosticsSnapshot() => new(
         BridgeActive: false,
         RuntimeDetected: false,
         DofRuntimeApiSupported: false,
@@ -72,10 +72,7 @@ internal static class SettingsSectionsRenderer
         EffectsEnabled: null,
         EnabledTechniqueCount: null,
         LastMeasuredFocus: null,
-        UiStatus: new ReShadeUiStatus(
-            ReShadeUiMode.ViewportOnly,
-            "Capture: Viewport",
-            "ReShade not detected. Capturing direct viewport."));
+        UiStatus: ReShadeEventBridge.CreateDefaultViewportUiStatus());
 
     public static void DrawAll(
         Configuration configuration,
@@ -510,7 +507,7 @@ internal static class SettingsSectionsRenderer
             }
 
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip(Loc.Tf("settings.template.insert_tooltip", token, description));
+                ImGui.SetTooltip(Loc.Tf("settings.template.insert_tooltip", token, GetLocalizedTokenDescription(token, description)));
         }
 
         // Live filename preview inside a subtle recessed dark box.
@@ -864,9 +861,9 @@ internal static class SettingsSectionsRenderer
 
         ImGui.Spacing();
 
-        var diag = diagnosticsSnapshotProvider?.Invoke() ?? DefaultDiagnosticsSnapshot;
+        var diag = diagnosticsSnapshotProvider?.Invoke() ?? CreateDefaultDiagnosticsSnapshot();
         var presetLabel = string.IsNullOrWhiteSpace(diag.PresetPath)
-            ? "<none>"
+            ? Loc.T("common.none")
             : Path.GetFileName(diag.PresetPath.Trim());
         var dofLabel = string.IsNullOrWhiteSpace(diag.ActiveDofName) ? Loc.T("common.none") : diag.ActiveDofName;
         var techniqueLabel = diag.EnabledTechniqueCount?.ToString(CultureInfo.InvariantCulture) ?? Loc.T("common.na");
@@ -962,6 +959,21 @@ internal static class SettingsSectionsRenderer
             }
         }
     }
+
+    private static string GetLocalizedTokenDescription(string token, string fallback) => token switch
+    {
+        "{date}" => Loc.T("settings.template.token.date"),
+        "{time}" => Loc.T("settings.template.token.time"),
+        "{zone}" => Loc.T("settings.template.token.zone"),
+        "{preset}" => Loc.T("settings.template.token.preset"),
+        "{w}" => Loc.T("settings.template.token.w"),
+        "{h}" => Loc.T("settings.template.token.h"),
+        "{scale}" => Loc.T("settings.template.token.scale"),
+        "{aspect}" => Loc.T("settings.template.token.aspect"),
+        "{mode}" => Loc.T("settings.template.token.mode"),
+        "{seq}" => Loc.T("settings.template.token.seq"),
+        _ => fallback,
+    };
 
     private static void DrawStatusRow(string key, string value)
     {

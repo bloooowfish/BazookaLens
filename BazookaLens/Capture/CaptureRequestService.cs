@@ -3,6 +3,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 
+using BazookaLens.Localization;
 using BazookaLens.UI;
 
 namespace BazookaLens.Capture;
@@ -225,7 +226,7 @@ internal sealed class CaptureRequestService
 
         var profile = this.settingsProvider.FindProfileByName(profileName);
         if (profile is null)
-            throw new InvalidOperationException($"Profile '@{profileName.TrimStart('@')}' was not found.");
+            throw new InvalidOperationException(Loc.Tf("capture.err.profile_not_found", profileName.TrimStart('@')));
 
         return this.CaptureInternalAsync(scaleOverride, profile, requireInteractiveAvailability, cancellationToken);
     }
@@ -239,16 +240,16 @@ internal sealed class CaptureRequestService
         cancellationToken.ThrowIfCancellationRequested();
 
         if (this.isSaveQueueFull?.Invoke() == true)
-            throw new InvalidOperationException("Save queue is full. Wait for pending saves to finish.");
+            throw new InvalidOperationException(Loc.T("main.tooltip.queue_full"));
 
         if (requireInteractiveAvailability)
         {
             if (!this.captureUiState.CanTriggerInteractiveCapture)
-                throw new InvalidOperationException("Capture is not available while Bazooka Lens is editing input.");
+                throw new InvalidOperationException(Loc.T("capture.err.editing_input"));
         }
         else if (!this.captureUiState.CanStartCapture)
         {
-            throw new InvalidOperationException("A capture is already in progress.");
+            throw new InvalidOperationException(Loc.T("capture.err.already_in_progress"));
         }
 
         using var captureScope = this.captureUiState.BeginCapture();
@@ -266,11 +267,12 @@ internal sealed class CaptureRequestService
                     .ConfigureAwait(false);
                 if (!completedCountdown)
                 {
-                    this.captureUiState.RecordCanceled("Countdown canceled.");
+                    var msg = Loc.T("toast.countdown_canceled");
+                    this.captureUiState.RecordCanceled(msg);
                     this.progressState?.ShowToast(
                         CaptureToastKind.Info,
-                        "Capture canceled",
-                        "Countdown canceled.");
+                        Loc.T("toast.capture_canceled"),
+                        msg);
                     throw new CaptureUserCanceledException(null);
                 }
             }
@@ -310,7 +312,7 @@ internal sealed class CaptureRequestService
 
                         this.progressState?.ShowToast(
                             result.Recovery.HasWarnings ? CaptureToastKind.Warning : CaptureToastKind.Success,
-                            result.Recovery.HasWarnings ? "Saved with recovery warning" : BuildSuccessToastTitle(result),
+                            result.Recovery.HasWarnings ? Loc.T("toast.saved_warning") : BuildSuccessToastTitle(result),
                             result.Message,
                             historyEntryId: historyEntryId);
                     }
@@ -320,11 +322,11 @@ internal sealed class CaptureRequestService
                 catch (OperationCanceledException ex) when (userCancelCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
                 {
                     var recovery = (ex as CaptureUserCanceledException)?.Recovery;
-                    var detail = recovery?.Summary ?? "Display and UI restored.";
-                    this.captureUiState.RecordCanceled($"Capture canceled. {detail}");
+                    var detail = recovery?.Summary ?? Loc.T("toast.display_ui_restored");
+                    this.captureUiState.RecordCanceled(Loc.Tf("toast.capture_canceled_detail", detail));
                     this.progressState?.ShowToast(
                         CaptureToastKind.Info,
-                        "Capture canceled",
+                        Loc.T("toast.capture_canceled"),
                         detail);
                     throw ex as CaptureUserCanceledException ?? new CaptureUserCanceledException(recovery);
                 }
@@ -333,7 +335,7 @@ internal sealed class CaptureRequestService
                     this.captureUiState.RecordFailure(ex.Message);
                     this.progressState?.ShowToast(
                         CaptureToastKind.Error,
-                        "Capture failed",
+                        Loc.T("toast.capture_failed"),
                         ex.Message,
                         TimeSpan.FromSeconds(5));
                     throw;
@@ -435,8 +437,8 @@ internal sealed class CaptureRequestService
 
     private static string BuildSuccessToastTitle(CaptureResult result)
         => result.OutputWidth > 0 && result.OutputHeight > 0
-            ? $"Saved {result.OutputWidth}x{result.OutputHeight}"
-            : "Screenshot saved";
+            ? Loc.Tf("toast.saved_size", result.OutputWidth, result.OutputHeight)
+            : Loc.T("toast.saved_generic");
 
     private sealed class NoOpDisposable : IDisposable
     {

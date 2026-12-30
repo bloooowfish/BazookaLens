@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using BazookaLens.Capture;
+using BazookaLens.Localization;
 
 namespace BazookaLens.UI;
 
@@ -121,25 +122,25 @@ internal static class CaptureProgressStepper
         return snapshot.Stage switch
         {
             CaptureProgressStage.ResizingTarget =>
-                $"Resizing to {snapshot.TargetWidth}\u00D7{snapshot.TargetHeight}... ({elapsed}s)",
+                Loc.Tf("hud.headline.resizing", snapshot.TargetWidth, snapshot.TargetHeight, elapsed),
             CaptureProgressStage.WaitingForReShadeReload =>
-                $"Loading ReShade... ({elapsed}s)",
+                Loc.Tf("hud.headline.loading_reshade", elapsed),
             CaptureProgressStage.WaitingForDofFocus =>
-                $"Waiting for {(string.IsNullOrWhiteSpace(snapshot.ActiveDofName) ? "DOF" : snapshot.ActiveDofName)} focus ({elapsed}s)",
+                Loc.Tf("hud.headline.waiting_dof", string.IsNullOrWhiteSpace(snapshot.ActiveDofName) ? "DOF" : snapshot.ActiveDofName, elapsed),
             CaptureProgressStage.WaitingForFallbackFrames =>
-                $"Settling ReShade ({elapsed}s)",
+                Loc.Tf("hud.headline.settling_reshade", elapsed),
             CaptureProgressStage.WaitingForExtraFrames =>
-                $"Additional delay ({elapsed}s)",
+                Loc.Tf("hud.headline.extra_delay", elapsed),
             CaptureProgressStage.CapturingCleanFrame =>
-                "Capturing clean frame...",
+                Loc.T("hud.headline.capturing_clean"),
             CaptureProgressStage.RestoringResolution =>
-                $"Restoring {snapshot.OriginalWidth}\u00D7{snapshot.OriginalHeight}... ({elapsed}s)",
+                Loc.Tf("hud.headline.restoring_resolution", snapshot.OriginalWidth, snapshot.OriginalHeight, elapsed),
             CaptureProgressStage.WaitingForReShadeRecovery =>
-                $"Restoring ReShade... ({elapsed}s)",
+                Loc.Tf("hud.headline.restoring_reshade", elapsed),
             CaptureProgressStage.SavingImage =>
-                $"Saving image... ({elapsed}s)",
+                Loc.Tf("hud.headline.saving_image", elapsed),
             _ =>
-                $"Capturing... ({elapsed}s)",
+                Loc.Tf("hud.headline.capturing", elapsed),
         };
     }
 
@@ -160,7 +161,7 @@ internal static class CaptureProgressStepper
                     var prevText = prevSeconds >= 1d
                         ? Math.Round(prevSeconds).ToString("0", CultureInfo.InvariantCulture)
                         : prevSeconds.ToString("0.0", CultureInfo.InvariantCulture);
-                    parts.Add($"prev ~{prevText}s");
+                    parts.Add(Loc.Tf("hud.subtext.prev_reload", prevText));
                 }
 
                 return parts.Count > 0 ? string.Join(" \u00B7 ", parts) : NormalizeDetailText(snapshot.DetailText);
@@ -174,7 +175,7 @@ internal static class CaptureProgressStepper
                 if (snapshot.TargetFrames > 0)
                 {
                     var currentFrames = Math.Max(0, snapshot.CurrentFrames);
-                    parts.Add($"{currentFrames} / {snapshot.TargetFrames} frames");
+                    parts.Add(Loc.Tf("hud.subtext.frames", currentFrames, snapshot.TargetFrames));
 
                     if (snapshot.MeasuredFps > 0.5d && snapshot.TargetFrames > currentFrames)
                     {
@@ -182,7 +183,7 @@ internal static class CaptureProgressStepper
                         var etaText = etaSeconds >= 10d
                             ? Math.Round(etaSeconds).ToString("0", CultureInfo.InvariantCulture)
                             : etaSeconds.ToString("0.0", CultureInfo.InvariantCulture);
-                        parts.Add($"~{etaText}s left");
+                        parts.Add(Loc.Tf("hud.subtext.eta_left", etaText));
                     }
                 }
 
@@ -192,8 +193,8 @@ internal static class CaptureProgressStepper
                         ? Math.Min(snapshot.StableSamples, snapshot.RequiredStableSamples)
                         : snapshot.StableSamples;
                     var focusStatus = snapshot.RequiredStableSamples > 0 && stableSamples > 0
-                        ? $"locking {stableSamples}/{snapshot.RequiredStableSamples}"
-                        : "converging";
+                        ? Loc.Tf("hud.subtext.locking", stableSamples, snapshot.RequiredStableSamples)
+                        : Loc.T("hud.subtext.converging");
                     parts.Add(focusStatus);
                 }
 
@@ -216,7 +217,7 @@ internal static class CaptureProgressStepper
             or CaptureProgressStage.WaitingForDofFocus
             or CaptureProgressStage.WaitingForFallbackFrames
             or CaptureProgressStage.WaitingForExtraFrames
-            ? $"Press {shortcutLabel.Trim()} again to cancel"
+            ? Loc.Tf("hud.cancel_hint", shortcutLabel.Trim())
             : null;
     }
 
@@ -263,11 +264,11 @@ internal static class CaptureProgressStepper
     {
         return id switch
         {
-            CaptureStepId.Resize => "Resize",
-            CaptureStepId.ReShade => "ReShade",
-            CaptureStepId.Focus => "Focus",
-            CaptureStepId.Shot => "Shot",
-            CaptureStepId.Restore => "Restore",
+            CaptureStepId.Resize => Loc.T("hud.step.resize"),
+            CaptureStepId.ReShade => Loc.T("hud.step.reshade"),
+            CaptureStepId.Focus => Loc.T("hud.step.focus"),
+            CaptureStepId.Shot => Loc.T("hud.step.shot"),
+            CaptureStepId.Restore => Loc.T("hud.step.restore"),
             _ => id.ToString(),
         };
     }

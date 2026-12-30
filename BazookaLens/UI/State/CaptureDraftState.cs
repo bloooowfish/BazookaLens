@@ -3,6 +3,7 @@ using System.Globalization;
 using System.IO;
 using BazookaLens.Capture;
 using BazookaLens.Diagnostics;
+using BazookaLens.Localization;
 
 namespace BazookaLens.UI.State;
 
@@ -87,13 +88,13 @@ internal sealed class CaptureDraftState
         var decimalIndex = trimmed.IndexOf('.', StringComparison.Ordinal);
         if (decimalIndex >= 0 && trimmed.Length - decimalIndex - 1 > 2)
         {
-            error = "Scale accepts up to two decimal places.";
+            error = Loc.T("scale.err.two_decimals");
             return false;
         }
 
         if (!double.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out scale))
         {
-            error = "Scale must be a number.";
+            error = Loc.T("scale.err.not_number");
             return false;
         }
 
@@ -103,7 +104,7 @@ internal sealed class CaptureDraftState
 
         if (Math.Abs(scale - 1.0) > double.Epsilon && CaptureScalePolicy.ExceedsSafeScale(scale, maxSafeScale))
         {
-            error = $"Scale exceeds the {ResizeProbeService.MaxDeviceRouteDimension}px device limit for this viewport (max {FormatScale(maxSafeScale)}x).";
+            error = Loc.Tf("scale.err.exceeds_limit", ResizeProbeService.MaxDeviceRouteDimension, FormatScale(maxSafeScale));
             return false;
         }
 

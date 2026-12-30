@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 
 using BazookaLens.Capture;
 using BazookaLens.Interop;
+using BazookaLens.Localization;
 using Dalamud.Hooking;
 
 namespace BazookaLens.Diagnostics;
@@ -281,6 +282,12 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
         }
     }
 
+    internal static ReShadeUiStatus CreateDefaultViewportUiStatus()
+        => new(
+            ReShadeUiMode.ViewportOnly,
+            Loc.T("reshade.status.viewport_short"),
+            Loc.T("reshade.status.viewport_detail"));
+
     internal static ReShadeUiStatus ResolveUiStatus(
         bool active,
         bool? runtimeDetected,
@@ -294,46 +301,43 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
             return runtimeDetected == true
                 ? new ReShadeUiStatus(
                     ReShadeUiMode.DetectedIdle,
-                    "ReShade: Ready",
-                    "ReShade detected. Post-effects capture bridge will auto-start on scaled or post-effects capture.")
-                : new ReShadeUiStatus(
-                    ReShadeUiMode.ViewportOnly,
-                    "Capture: Viewport",
-                    "ReShade addon exports were not detected. Capturing direct viewport output.");
+                    Loc.T("reshade.status.ready_short"),
+                    Loc.T("reshade.status.ready_detail"))
+                : CreateDefaultViewportUiStatus();
         }
 
         if (!dofRuntimeApiSupported)
         {
             return new ReShadeUiStatus(
                 ReShadeUiMode.PostEffectsFallback,
-                "ReShade: Fallback",
-                "Capturing post-effects with fallback frame budget (automatic runtime inspection unavailable for this ReShade version).");
+                Loc.T("reshade.status.fallback_short"),
+                Loc.T("reshade.status.fallback_detail"));
         }
 
         if (effectsEnabled == false)
         {
             return new ReShadeUiStatus(
                 ReShadeUiMode.PostEffectsDisabled,
-                "ReShade: Effects Off",
-                "ReShade effects are currently toggled off globally. Captures will fall back to viewport output until effects are re-enabled.");
+                Loc.T("reshade.status.disabled_short"),
+                Loc.T("reshade.status.disabled_detail"));
         }
 
         if (!string.IsNullOrWhiteSpace(activeDofName))
         {
-            var techSuffix = enabledTechniqueCount is int count ? $" ({count} active technique(s))" : string.Empty;
+            var techSuffix = enabledTechniqueCount is int count ? Loc.Tf("reshade.status.dof_tech_suffix", count) : string.Empty;
             return new ReShadeUiStatus(
                 ReShadeUiMode.PostEffectsDofActive,
-                $"ReShade: {activeDofName}",
-                $"Capturing post-effects with automatic {activeDofName} focus stability check{techSuffix}.");
+                Loc.Tf("reshade.status.dof_short", activeDofName),
+                Loc.Tf("reshade.status.dof_detail", activeDofName, techSuffix));
         }
 
         var techniqueDetail = enabledTechniqueCount is int enabledCount
-            ? $" ({enabledCount} active technique(s), no ADOF/CinematicDOF)"
+            ? Loc.Tf("reshade.status.nodof_tech_suffix", enabledCount)
             : string.Empty;
         return new ReShadeUiStatus(
             ReShadeUiMode.PostEffectsNoDof,
-            "ReShade: Active (No DOF)",
-            $"Capturing post-effects using the configured wait policy{techniqueDetail}.");
+            Loc.T("reshade.status.nodof_short"),
+            Loc.Tf("reshade.status.nodof_detail", techniqueDetail));
     }
 
     public ReShadeDiagnosticsSnapshot GetDiagnosticsSnapshot()

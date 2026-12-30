@@ -1,5 +1,6 @@
 using System.Globalization;
 using BazookaLens.Diagnostics;
+using BazookaLens.Localization;
 using BazookaLens.UI;
 
 namespace BazookaLens.Capture;
@@ -86,9 +87,14 @@ internal sealed record CaptureOutputSummary(
             && (deviceTarget.Width > ResizeProbeService.MaxDeviceRouteDimension
                 || deviceTarget.Height > ResizeProbeService.MaxDeviceRouteDimension);
         var blockingError = exceedsDeviceLimit
-            ? string.Create(
-                CultureInfo.InvariantCulture,
-                $"Scaled render target {deviceTarget.Width}x{deviceTarget.Height} exceeds the {ResizeProbeService.MaxDeviceRouteDimension}px device limit on {vw}x{vh}. Use {maxSafeScale:0.00}x or lower.")
+            ? Loc.Tf(
+                "summary.err.exceeds_limit",
+                deviceTarget.Width,
+                deviceTarget.Height,
+                ResizeProbeService.MaxDeviceRouteDimension,
+                vw,
+                vh,
+                maxSafeScale.ToString("0.00", CultureInfo.InvariantCulture))
             : null;
 
         CaptureRegion effectiveSourceRegion;
@@ -161,13 +167,13 @@ internal sealed record CaptureOutputSummary(
     {
         if (format == CaptureImageFormat.Bmp && estimatedBmpBytes >= LargeBmpThresholdBytes)
         {
-            return string.Create(
-                CultureInfo.InvariantCulture,
-                $"Large BMP (~{estimatedBmpBytes / (1024.0 * 1024.0):0.#} MB); PNG is much smaller.");
+            return Loc.Tf(
+                "summary.warn.large_bmp",
+                (estimatedBmpBytes / (1024.0 * 1024.0)).ToString("0.#", CultureInfo.InvariantCulture));
         }
 
         if (outputWidth > EightKWidth || outputHeight > EightKHeight)
-            return "Very high resolution (>8K) may use heavy VRAM.";
+            return Loc.T("summary.warn.over_8k");
 
         return null;
     }

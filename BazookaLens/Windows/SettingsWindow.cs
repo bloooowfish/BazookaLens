@@ -156,7 +156,7 @@ internal sealed class SettingsWindow : Window, IDisposable
     private void OpenSavePathFolderDialog()
     {
         this.folderDialogManager.OpenFolderDialog(
-            "Select Screenshot Folder",
+            Loc.T("settings.save_folder.dialog_title"),
             this.OnSavePathFolderSelected,
             this.GetFolderDialogStartPath(),
             isModal: true);

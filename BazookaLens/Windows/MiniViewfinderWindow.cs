@@ -18,11 +18,6 @@ namespace BazookaLens.Windows;
 
 internal sealed class MiniViewfinderWindow : Window, IDisposable
 {
-    private static readonly ReShadeUiStatus DefaultReShadeUiStatus = new(
-        ReShadeUiMode.ViewportOnly,
-        "Capture: Viewport",
-        "ReShade not detected. Capturing direct viewport.");
-
     private readonly Configuration configuration;
     private readonly OwnUiSuppressionController ownUiSuppressionController;
     private readonly CaptureUiState captureUiState;
@@ -83,7 +78,7 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
         this.draftState = draftState;
         this.outputActions = outputActions;
         this.shootAsync = shootAsync;
-        this.reShadeStatusProvider = reShadeStatusProvider ?? (static () => DefaultReShadeUiStatus);
+        this.reShadeStatusProvider = reShadeStatusProvider ?? ReShadeEventBridge.CreateDefaultViewportUiStatus;
         this.isSaveQueueFullProvider = isSaveQueueFullProvider;
         this.onExpandToMain = onExpandToMain;
         this.onManualClose = onManualClose;
@@ -341,7 +336,9 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
         ImGui.SameLine();
         BazookaLensTheme.DrawVerticalDivider(uiScale);
         ImGui.SameLine();
-        var preview = RegionAspectPreset.FormatDropdownPreview(region, this.configuration.AspectLock);
+        var preview = !this.configuration.AspectLock
+            ? Loc.T("frame.aspect_free")
+            : RegionAspectPreset.FormatAspectRatio(region.Width, region.Height);
         ImGui.SetNextItemWidth(BazookaLensTheme.Scaled(84f, uiScale));
         var comboOpen = ImGui.BeginCombo("##MiniRegionAspectCombo", preview);
         this.isEditComboPopupOpen = comboOpen;
@@ -353,7 +350,8 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
             foreach (var option in RegionAspectPreset.DropdownOptions)
             {
                 var isSelected = RegionAspectPreset.IsDropdownOptionSelected(option, region, this.configuration.AspectLock);
-                if (ImGui.Selectable($"{option.Label}##MiniRegionAspectOpt_{option.Label}", isSelected))
+                var optionLabel = option.Ratio is null ? Loc.T("frame.aspect_free") : option.Label;
+                if (ImGui.Selectable($"{optionLabel}##MiniRegionAspectOpt_{option.Label}", isSelected))
                 {
                     overlay.ApplyAspectOption(option, viewportWidth, viewportHeight);
                     if (this.configuration.Region is { } updated)

@@ -67,9 +67,9 @@ internal static class RegionAndGuidesSectionRenderer
     public static string[] GetLocalizedTimerLabels() =>
     [
         Loc.T("common.off"),
-        "3s",
-        "5s",
-        "10s",
+        Loc.Tf("common.seconds_short", 3),
+        Loc.Tf("common.seconds_short", 5),
+        Loc.Tf("common.seconds_short", 10),
     ];
 
     public static void DrawFrameAndGuides(
@@ -134,7 +134,7 @@ internal static class RegionAndGuidesSectionRenderer
             return Loc.T("main.mode.full");
 
         if (!configuration.AspectLock)
-            return $"Free ({RegionAspectPreset.FormatAspectRatio(region.Width, region.Height)})";
+            return Loc.Tf("frame.aspect_free_with_ratio", RegionAspectPreset.FormatAspectRatio(region.Width, region.Height));
 
         return RegionAspectPreset.FormatAspectRatio(region.Width, region.Height);
     }
@@ -150,7 +150,7 @@ internal static class RegionAndGuidesSectionRenderer
     {
         var changed = false;
         var preview = compactPreviewLabel
-            ? (configuration.Region is { } r ? RegionAspectPreset.FormatAspectRatio(r.Width, r.Height) : "Free")
+            ? (configuration.Region is { } r ? RegionAspectPreset.FormatAspectRatio(r.Width, r.Height) : Loc.T("frame.aspect_free"))
             : GetCurrentAspectLabel(configuration);
 
         ImGui.SetNextItemWidth(width);
@@ -168,7 +168,8 @@ internal static class RegionAndGuidesSectionRenderer
                     ? !configuration.AspectLock
                     : configuration.AspectLock && currentRatio.HasValue && Math.Abs(currentRatio.Value - ratio.Value) <= 0.015;
 
-                if (ImGui.Selectable($"{label}##AspectOpt_{i}", isSelected))
+                var displayLabel = ratio is null ? Loc.T("frame.aspect_free") : label;
+                if (ImGui.Selectable($"{displayLabel}##AspectOpt_{i}", isSelected))
                 {
                     if (ratio is null)
                     {

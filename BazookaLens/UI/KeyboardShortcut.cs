@@ -1,4 +1,5 @@
 using System;
+using BazookaLens.Localization;
 using Dalamud.Game.ClientState.Keys;
 
 namespace BazookaLens.UI;
@@ -14,7 +15,7 @@ internal sealed record KeyboardShortcut(IReadOnlyList<VirtualKey> Keys)
 
     public static string Format(KeyboardShortcut? shortcut)
     {
-        return shortcut?.ToString() ?? "(not set)";
+        return shortcut?.ToString() ?? Loc.T("shortcut.not_set");
     }
 
     public override string ToString()

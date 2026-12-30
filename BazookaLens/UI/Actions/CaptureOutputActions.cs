@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Threading.Tasks;
 using BazookaLens.Capture;
+using BazookaLens.Localization;
 using Dalamud.Bindings.ImGui;
 
 namespace BazookaLens.UI.Actions;
@@ -54,7 +55,7 @@ internal sealed class CaptureOutputActions
         }
         catch (Exception ex)
         {
-            this.SetFeedback($"Failed to open file: {ex.Message}", isError: true);
+            this.SetFeedback(Loc.Tf("action.open_file_failed", ex.Message), isError: true);
             PluginServices.Log?.Warning(ex, "Failed to open captured screenshot file: {Path}", outputPath);
         }
     }
@@ -86,7 +87,7 @@ internal sealed class CaptureOutputActions
         }
         catch (Exception ex)
         {
-            this.SetFeedback($"Failed to open folder: {ex.Message}", isError: true);
+            this.SetFeedback(Loc.Tf("action.open_folder_failed", ex.Message), isError: true);
             PluginServices.Log?.Warning(ex, "Failed to open captured screenshot folder for: {Path}", outputPath);
         }
     }
@@ -117,13 +118,13 @@ internal sealed class CaptureOutputActions
         {
             var (ok, error) = this.copyFileToClipboard(outputPath);
             this.SetFeedback(
-                ok ? "Copied file to clipboard." : $"Copy failed: {error ?? "Clipboard unavailable."}",
+                ok ? Loc.T("action.copied_file") : Loc.Tf("action.copy_failed", error ?? Loc.T("action.clipboard_unavailable")),
                 isError: !ok);
             return;
         }
 
         ImGui.SetClipboardText(outputPath);
-        this.SetFeedback("Copied file path to clipboard.", isError: false);
+        this.SetFeedback(Loc.T("action.copied_path"), isError: false);
     }
 
     public void StartShareJpgExport(string outputPath)
@@ -132,22 +133,22 @@ internal sealed class CaptureOutputActions
             return;
 
         this.isExportingShareJpg = true;
-        this.SetFeedback("Exporting Share JPG...", isError: false);
+        this.SetFeedback(Loc.T("action.exporting_share"), isError: false);
         _ = Task.Run(async () =>
         {
             try
             {
                 var (ok, sharePath, error) = await this.exportShareJpgAsync(outputPath).ConfigureAwait(false);
                 if (ok && string.IsNullOrEmpty(error))
-                    this.SetFeedback($"Share JPG saved & copied ({Path.GetFileName(sharePath)}).", isError: false);
+                    this.SetFeedback(Loc.Tf("action.share_saved_copied", Path.GetFileName(sharePath) ?? string.Empty), isError: false);
                 else if (ok)
                     this.SetFeedback(error!, isError: false);
                 else
-                    this.SetFeedback($"Share JPG failed: {error ?? "Unknown error."}", isError: true);
+                    this.SetFeedback(Loc.Tf("action.share_failed", error ?? Loc.T("action.unknown_error")), isError: true);
             }
             catch (Exception ex)
             {
-                this.SetFeedback($"Share JPG failed: {ex.Message}", isError: true);
+                this.SetFeedback(Loc.Tf("action.share_failed", ex.Message), isError: true);
             }
             finally
             {

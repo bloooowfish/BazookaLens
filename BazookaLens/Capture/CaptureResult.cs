@@ -1,10 +1,12 @@
+using BazookaLens.Localization;
+
 namespace BazookaLens.Capture;
 
 internal sealed record CaptureRecovery(bool DisplayRestoreAttempted, IReadOnlyList<string> Warnings)
 {
     public bool HasWarnings => this.Warnings.Count != 0;
     public string Summary => this.HasWarnings ? string.Join(" ", this.Warnings) :
-        this.DisplayRestoreAttempted ? "Original resolution and UI restored." : "UI restored.";
+        this.DisplayRestoreAttempted ? Loc.T("capture.recovery.display_and_ui") : Loc.T("capture.recovery.ui_only");
 }
 
 internal sealed record CaptureResult(
@@ -16,8 +18,8 @@ internal sealed record CaptureResult(
     bool QueuedForSave = false)
 {
     public string Message => this.QueuedForSave
-        ? $"Saving {Path.GetFileName(this.OutputPath)}... {this.Recovery.Summary}"
-        : $"Saved {Path.GetFileName(this.OutputPath)}. {this.Recovery.Summary}";
+        ? Loc.Tf("capture.message.saving", Path.GetFileName(this.OutputPath), this.Recovery.Summary)
+        : Loc.Tf("capture.message.saved", Path.GetFileName(this.OutputPath), this.Recovery.Summary);
 }
 
 internal sealed class CaptureUserCanceledException : OperationCanceledException

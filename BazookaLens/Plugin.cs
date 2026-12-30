@@ -605,15 +605,15 @@ public sealed class Plugin : IDalamudPlugin
 
             var hasWarning = completion.UsedFallbackDirectory || completion.Recovery.HasWarnings;
             var title = completion.UsedFallbackDirectory
-                ? "Saved to fallback folder"
+                ? Loc.T("toast.saved_fallback")
                 : completion.Recovery.HasWarnings
-                    ? "Saved with recovery warning"
+                    ? Loc.T("toast.saved_warning")
                     : completion.OutputWidth > 0 && completion.OutputHeight > 0
-                        ? $"Saved {completion.OutputWidth}x{completion.OutputHeight}"
-                        : "Screenshot saved";
+                        ? Loc.Tf("toast.saved_size", completion.OutputWidth, completion.OutputHeight)
+                        : Loc.T("toast.saved_generic");
             var rawNotice = !string.IsNullOrWhiteSpace(completion.RawOutputPath) ? " (+ RAW)" : string.Empty;
             var detail = completion.UsedFallbackDirectory
-                ? $"{result.Message}{rawNotice} (Saved to default screenshot folder.)"
+                ? $"{result.Message}{rawNotice} {Loc.T("toast.fallback_folder_suffix")}"
                 : $"{result.Message}{rawNotice}";
 
             this.captureProgressState.ShowToast(
@@ -632,11 +632,11 @@ public sealed class Plugin : IDalamudPlugin
             return;
         }
 
-        var error = completion.ErrorMessage ?? "Failed to save screenshot.";
+        var error = completion.ErrorMessage ?? Loc.T("toast.save_failed_default");
         this.captureUiState.RecordFailure(error);
         this.captureProgressState.ShowToast(
             CaptureToastKind.Error,
-            "Save failed",
+            Loc.T("toast.save_failed"),
             error,
             TimeSpan.FromSeconds(5));
         ChatGui.PrintError($"Bazooka Lens save failed: {error}");
@@ -650,7 +650,7 @@ public sealed class Plugin : IDalamudPlugin
         {
             this.captureProgressState.ShowToast(
                 CaptureToastKind.Info,
-                "Copied to clipboard",
+                Loc.T("toast.copied"),
                 Path.GetFileName(filePath));
         }
         else
@@ -679,27 +679,27 @@ public sealed class Plugin : IDalamudPlugin
                 Log.Warning("Share JPG saved, but image clipboard copy failed: {Error}", clipError ?? "<unknown>");
                 this.captureProgressState.ShowToast(
                     CaptureToastKind.Warning,
-                    "Share JPG saved",
-                    $"Saved {Path.GetFileName(sharePath)}, clipboard copy failed: {clipError}");
-                return (true, sharePath, $"Saved, but clipboard copy failed: {clipError}");
+                    Loc.T("toast.share_saved"),
+                    Loc.Tf("toast.share_saved_copy_failed_toast", Path.GetFileName(sharePath), clipError ?? string.Empty));
+                return (true, sharePath, Loc.Tf("toast.share_saved_copy_failed_inline", clipError ?? string.Empty));
             }
 
             this.captureProgressState.ShowToast(
                 CaptureToastKind.Success,
-                "Share JPG saved & copied",
+                Loc.T("toast.share_saved_copied"),
                 Path.GetFileName(sharePath));
             return (true, sharePath, null);
         }
         catch (OperationCanceledException) when (this.unloadCts.IsCancellationRequested)
         {
-            return (false, null, "Canceled during plugin unload.");
+            return (false, null, Loc.T("toast.share_canceled_unload"));
         }
         catch (Exception ex)
         {
             Log.Warning(ex, "Share JPG export failed for {Path}", sourcePath);
             this.captureProgressState.ShowToast(
                 CaptureToastKind.Error,
-                "Share JPG failed",
+                Loc.T("toast.share_failed"),
                 ex.Message,
                 TimeSpan.FromSeconds(5));
             return (false, null, ex.Message);
@@ -721,13 +721,13 @@ public sealed class Plugin : IDalamudPlugin
             Log.Information("UI restore-display result:\n{Status}", status);
             this.captureProgressState.ShowToast(
                 CaptureToastKind.Info,
-                "Display restored",
-                "Configured display mode restore completed.");
+                Loc.T("toast.display_restored"),
+                Loc.T("toast.display_restored_detail"));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             Log.Error(ex, "UI restore-display failed.");
-            this.captureProgressState.ShowToast(CaptureToastKind.Error, "Display restore failed", ex.Message, TimeSpan.FromSeconds(5));
+            this.captureProgressState.ShowToast(CaptureToastKind.Error, Loc.T("toast.display_restore_failed"), ex.Message, TimeSpan.FromSeconds(5));
         }
     }
 
@@ -738,13 +738,13 @@ public sealed class Plugin : IDalamudPlugin
             await this.captureCoordinator.RestoreUiAsync(this.unloadCts.Token).ConfigureAwait(false);
             this.captureProgressState.ShowToast(
                 CaptureToastKind.Info,
-                "Game UI restored",
-                "Game UI visibility restored.");
+                Loc.T("toast.ui_restored"),
+                Loc.T("toast.ui_restored_detail"));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             Log.Error(ex, "UI restore-ui failed.");
-            this.captureProgressState.ShowToast(CaptureToastKind.Error, "UI restore failed", ex.Message, TimeSpan.FromSeconds(5));
+            this.captureProgressState.ShowToast(CaptureToastKind.Error, Loc.T("toast.ui_restore_failed"), ex.Message, TimeSpan.FromSeconds(5));
         }
     }
 

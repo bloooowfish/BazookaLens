@@ -1,6 +1,7 @@
 using System;
 using System.Globalization;
 using BazookaLens.Diagnostics;
+using BazookaLens.Localization;
 using BazookaLens.UI;
 
 namespace BazookaLens.Capture;
@@ -88,11 +89,15 @@ internal static class TargetResolutionSolver
         if (isCapped)
         {
             var limitReason = maxSafeScale < CaptureScalePolicy.MaxScale - 1e-9
-                ? string.Create(CultureInfo.InvariantCulture, $"{maxDeviceDimension}px device limit on {vw}x{vh}")
-                : string.Create(CultureInfo.InvariantCulture, $"{CaptureScalePolicy.MaxScale:0.00}x max scale");
-            capNotice = string.Create(
-                CultureInfo.InvariantCulture,
-                $"Target {clampedTarget}px requires {requestedScale:0.00}x; capped at {effectiveScale:0.00}x ({limitReason}, output long edge {achievedLongEdge}px).");
+                ? Loc.Tf("target.cap_reason_device", maxDeviceDimension, vw, vh)
+                : Loc.Tf("target.cap_reason_max_scale", CaptureScalePolicy.MaxScale.ToString("0.00", CultureInfo.InvariantCulture));
+            capNotice = Loc.Tf(
+                "target.cap_notice",
+                clampedTarget,
+                requestedScale.ToString("0.00", CultureInfo.InvariantCulture),
+                effectiveScale.ToString("0.00", CultureInfo.InvariantCulture),
+                limitReason,
+                achievedLongEdge);
         }
 
         return new TargetResolutionResult(

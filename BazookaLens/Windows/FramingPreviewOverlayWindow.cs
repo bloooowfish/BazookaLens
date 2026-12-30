@@ -2,6 +2,7 @@ using System;
 using System.Globalization;
 using System.Numerics;
 using BazookaLens.Capture;
+using BazookaLens.Localization;
 using BazookaLens.UI;
 using BazookaLens.UI.Theme;
 using Dalamud.Bindings.ImGui;
@@ -248,7 +249,7 @@ internal sealed class FramingPreviewOverlayWindow : Window, IDisposable
                 var scale = CaptureScalePolicy.Normalize(this.configuration.Scale);
                 var scaled = scale > 0 ? clamped.Scale(scale) : clamped;
                 var scaleText = scale.ToString("0.00", CultureInfo.InvariantCulture);
-                var badgeText = $"Preview \u00B7 {clamped.Width}\u00D7{clamped.Height} \u2192 {scaled.Width}\u00D7{scaled.Height} @ {scaleText}x";
+                var badgeText = Loc.Tf("preview.badge_region", clamped.Width, clamped.Height, scaled.Width, scaled.Height, scaleText);
                 var badgeSize = ImGui.CalcTextSize(badgeText) + (pillPadding * 2f);
                 var regionRect = UiScreenRect.FromMinMax(rectMin, rectMax);
                 var viewportRect = UiScreenRect.FromPositionAndSize(viewportPos, viewportSize);
@@ -266,8 +267,8 @@ internal sealed class FramingPreviewOverlayWindow : Window, IDisposable
         if (fullFrameBadgeAlpha > 0.005f)
         {
             var pillText = this.configuration.GuideMode == GuideMode.None
-                ? "Framing Preview \u00B7 Full Frame (Guides: None)"
-                : "Framing Preview \u00B7 Full Frame";
+                ? Loc.T("preview.badge_full_no_guide")
+                : Loc.T("preview.badge_full");
             var pillSize = ImGui.CalcTextSize(pillText) + (pillPadding * 2f);
             var cornerPos = viewportPos + BazookaLensTheme.Scaled(BaseCornerOffset, uiScale);
             DrawDarkPill(drawList, cornerPos, pillSize, pillPadding, pillRounding, pillText, fullFrameBadgeAlpha);

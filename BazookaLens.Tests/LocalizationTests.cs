@@ -1,5 +1,8 @@
 using System.Text.RegularExpressions;
+using BazookaLens.Capture;
+using BazookaLens.Diagnostics;
 using BazookaLens.Localization;
+using BazookaLens.UI;
 
 namespace BazookaLens.Tests;
 
@@ -85,6 +88,89 @@ public partial class LocalizationTests
         cfg.Sanitize();
 
         Assert.Equal(UiLanguage.Auto, cfg.Language);
+    }
+
+    [GeneratedRegex(@"Loc\.Tf?\(\s*""([^""]+)""", RegexOptions.Compiled)]
+    private static partial Regex LocCallRegex();
+
+    [Fact]
+    public void LocaleTables_AllKeysAreReferencedInSourceCode()
+    {
+        var en = Loc.GetTable("en");
+        var sourceDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "BazookaLens"));
+        var csFiles = Directory.EnumerateFiles(sourceDir, "*.cs", SearchOption.AllDirectories)
+            .Where(path =>
+            {
+                var rel = Path.GetRelativePath(sourceDir, path);
+                return !rel.StartsWith($"obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase)
+                    && !rel.StartsWith($"bin{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase);
+            });
+
+        var allCode = string.Join('\n', csFiles.Select(File.ReadAllText));
+        var unusedKeys = en.Keys
+            .Where(key => !allCode.Contains($"\"{key}\"", StringComparison.Ordinal))
+            .OrderBy(key => key, StringComparer.Ordinal)
+            .ToArray();
+        var missingKeys = LocCallRegex().Matches(allCode)
+            .Select(m => m.Groups[1].Value)
+            .Distinct(StringComparer.Ordinal)
+            .Where(key => !en.ContainsKey(key))
+            .OrderBy(key => key, StringComparer.Ordinal)
+            .ToArray();
+
+        Assert.True(unusedKeys.Length == 0, $"Unused localization key(s): {string.Join(", ", unusedKeys)}");
+        Assert.True(missingKeys.Length == 0, $"Missing localization key(s): {string.Join(", ", missingKeys)}");
+    }
+
+    [Fact]
+    public void LocalizedUiHelpers_RenderKoreanWhenKoreanActive()
+    {
+        try
+        {
+            Loc.Apply(UiLanguage.Korean);
+
+            Assert.Equal("(미설정)", KeyboardShortcut.Format(null));
+            Assert.Equal("ReShade: 대기 중", ReShadeEventBridge.ResolveUiStatus(false, true, true, null, null, null).ShortLabel);
+            Assert.Equal("캡처: 기본 화면", ReShadeEventBridge.CreateDefaultViewportUiStatus().ShortLabel);
+
+            var t0 = new DateTimeOffset(2026, 12, 30, 10, 0, 0, TimeSpan.Zero);
+            var snapshot = new CaptureProgressSnapshot(
+                IsActive: true,
+                HideHudForCleanCapture: false,
+                Stage: CaptureProgressStage.ResizingTarget,
+                StartedUtc: t0,
+                StageStartedUtc: t0,
+                TargetWidth: 3840,
+                TargetHeight: 2160,
+                OriginalWidth: 1920,
+                OriginalHeight: 1080,
+                PresetName: null,
+                ActiveDofName: null,
+                CurrentFrames: 0,
+                TargetFrames: 0,
+                StableSamples: 0,
+                RequiredStableSamples: 0,
+                MeasuredFocus: null,
+                MeasuredFps: 0,
+                PreviousReloadDuration: null,
+                DetailText: null);
+            var vm = CaptureProgressStepper.Build(snapshot, t0.AddSeconds(1), "Ctrl+F10", isReShadeActive: false);
+            Assert.Equal("해상도", vm.Steps[0].Label);
+            Assert.Contains("다시 누르면 취소", vm.CancelHint, StringComparison.Ordinal);
+
+            var overLimit = CaptureOutputSummary.Compute(3840, 2160, false, null, 2.5, CaptureImageFormat.Png);
+            Assert.Contains("초과합니다", overLimit.BlockingError, StringComparison.Ordinal);
+
+            var largeBmp = CaptureOutputSummary.Compute(3840, 2160, false, null, 2.0, CaptureImageFormat.Bmp);
+            Assert.Contains("BMP 용량", largeBmp.SizeWarning, StringComparison.Ordinal);
+
+            var cappedTarget = TargetResolutionSolver.Solve(3840, 2160, true, new CaptureRegion(960, 330, 1920, 1500), 5120);
+            Assert.Contains("목표 5120px", cappedTarget.CapNotice, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Loc.Apply(UiLanguage.English);
+        }
     }
 
     private static int[] ExtractPlaceholderIndices(string template)

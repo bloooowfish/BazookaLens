@@ -1,5 +1,6 @@
 using System.Globalization;
 using BazookaLens.Diagnostics;
+using BazookaLens.Localization;
 
 namespace BazookaLens.Capture;
 
@@ -13,7 +14,10 @@ internal static class CaptureScalePolicy
 
     public static string FormatRangeError(string subject)
     {
-        return $"{subject} must be greater than 0 and no more than {MaxScale.ToString("0.00", CultureInfo.InvariantCulture)}.";
+        var maxScale = MaxScale.ToString("0.00", CultureInfo.InvariantCulture);
+        return string.Equals(subject, "Scale", StringComparison.Ordinal)
+            ? Loc.Tf("scale.err.range", maxScale)
+            : $"{subject} must be greater than 0 and no more than {maxScale}.";
     }
 
     public static double Normalize(double scale)

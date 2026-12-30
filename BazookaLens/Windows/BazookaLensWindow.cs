@@ -23,11 +23,6 @@ internal sealed class BazookaLensWindow : Window, IDisposable
     private static readonly Vector2 MaxWindowSize = new(640f, 900f);
     private const float LogicalHeaderButtonHeight = 32f;
 
-    private static readonly ReShadeUiStatus DefaultReShadeUiStatus = new(
-        ReShadeUiMode.ViewportOnly,
-        "Capture: Viewport",
-        "ReShade not detected. Capturing direct viewport.");
-
     private readonly Configuration configuration;
     private readonly Func<Task> shootAsync;
     private readonly CaptureUiState captureUiState;
@@ -90,7 +85,7 @@ internal sealed class BazookaLensWindow : Window, IDisposable
         this.regionOverlayWindow = regionOverlayWindow;
         this.shortcutOverlayWindow = shortcutOverlayWindow;
         this.framingPreviewOverlayWindow = framingPreviewOverlayWindow;
-        this.reShadeStatusProvider = reShadeStatusProvider ?? (static () => DefaultReShadeUiStatus);
+        this.reShadeStatusProvider = reShadeStatusProvider ?? ReShadeEventBridge.CreateDefaultViewportUiStatus;
         this.cancelCapture = cancelCapture;
         this.pendingSaveCountProvider = pendingSaveCountProvider;
         this.isSaveQueueFullProvider = isSaveQueueFullProvider;
@@ -510,7 +505,7 @@ internal sealed class BazookaLensWindow : Window, IDisposable
         ImGui.SameLine();
         if (BazookaLensTheme.DrawIconButton("ProfileNew", FontAwesomeIcon.Plus, btnSize))
         {
-            this.draftState.NewProfileNameDraft = CaptureProfile.GenerateUniqueName(this.configuration.Profiles, "Profile");
+            this.draftState.NewProfileNameDraft = CaptureProfile.GenerateUniqueName(this.configuration.Profiles, Loc.T("main.profile.default_name"));
             ImGui.OpenPopup("##NewProfilePopup");
         }
 

@@ -1,3 +1,4 @@
+using BazookaLens.Localization;
 using Dalamud.Game.ClientState.Keys;
 
 namespace BazookaLens.UI;
@@ -18,13 +19,13 @@ internal static class KeyboardShortcutValidator
 
         if (keys.Count == 0)
         {
-            error = "Shortcut must include a main key.";
+            error = Loc.T("shortcut.err.need_main");
             return false;
         }
 
         if (keys.Count > 3)
         {
-            error = "Shortcut can include at most two modifiers and one main key.";
+            error = Loc.T("shortcut.err.too_many_keys");
             return false;
         }
 
@@ -36,7 +37,7 @@ internal static class KeyboardShortcutValidator
         {
             if (!IsKeyboardKey(key))
             {
-                error = "Shortcut must use keyboard keys only.";
+                error = Loc.T("shortcut.err.keyboard_only");
                 return false;
             }
 
@@ -46,13 +47,13 @@ internal static class KeyboardShortcutValidator
                 var modifierValue = (int)normalizedKey;
                 if (!modifiers.Add(modifierValue))
                 {
-                    error = "Shortcut cannot include duplicate modifiers.";
+                    error = Loc.T("shortcut.err.duplicate_modifier");
                     return false;
                 }
 
                 if (mainKey.HasValue)
                 {
-                    error = "Shortcut modifiers must come before the main key.";
+                    error = Loc.T("shortcut.err.modifier_order");
                     return false;
                 }
 
@@ -62,7 +63,7 @@ internal static class KeyboardShortcutValidator
 
             if (mainKey.HasValue)
             {
-                error = "Shortcut can include only one main key.";
+                error = Loc.T("shortcut.err.single_main");
                 return false;
             }
 
@@ -72,19 +73,19 @@ internal static class KeyboardShortcutValidator
 
         if (modifiers.Count > 2)
         {
-            error = "Shortcut can include at most two modifiers.";
+            error = Loc.T("shortcut.err.max_modifiers");
             return false;
         }
 
         if (!mainKey.HasValue)
         {
-            error = "Shortcut must include a main key.";
+            error = Loc.T("shortcut.err.need_main");
             return false;
         }
 
         if (!IsFunctionKey(mainKey.Value) && modifiers.Count == 0)
         {
-            error = "Normal shortcuts require at least one modifier.";
+            error = Loc.T("shortcut.err.need_modifier");
             return false;
         }
 
