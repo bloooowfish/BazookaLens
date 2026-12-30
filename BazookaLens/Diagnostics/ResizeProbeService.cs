@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -270,14 +271,16 @@ internal sealed class ResizeProbeService
         ResizeProbeTarget target,
         int minimumSettleTicks,
         int requiredStableTicks,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        TimeSpan minimumSettleDuration = default)
     {
         return await WaitForTargetSettleAsync(
                 target,
                 minimumSettleTicks,
                 requiredStableTicks,
                 static (state, target) => state.MatchesPresentationTarget(target),
-                cancellationToken)
+                cancellationToken,
+                minimumSettleDuration)
             .ConfigureAwait(false);
     }
 
@@ -285,14 +288,16 @@ internal sealed class ResizeProbeService
         ResizeProbeTarget target,
         int minimumSettleTicks,
         int requiredStableTicks,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        TimeSpan minimumSettleDuration = default)
     {
         return await WaitForTargetSettleAsync(
                 target,
                 minimumSettleTicks,
                 requiredStableTicks,
                 static (state, target) => state.MatchesTarget(target),
-                cancellationToken)
+                cancellationToken,
+                minimumSettleDuration)
             .ConfigureAwait(false);
     }
 
@@ -301,7 +306,8 @@ internal sealed class ResizeProbeService
         int minimumSettleTicks,
         int requiredStableTicks,
         Func<ResizeProbeRenderState, ResizeProbeTarget, bool> matchesTarget,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        TimeSpan minimumSettleDuration = default)
     {
         if (minimumSettleTicks < 0)
             throw new ArgumentOutOfRangeException(nameof(minimumSettleTicks), "Minimum settle ticks must be non-negative.");
@@ -311,7 +317,13 @@ internal sealed class ResizeProbeService
 
         ResizeProbeRenderState? last = null;
         var stableTicks = 0;
-        var maxTicks = MaxWaitTicks + minimumSettleTicks + requiredStableTicks;
+        var durationTicksAllowance = minimumSettleDuration > TimeSpan.Zero
+            ? (int)Math.Ceiling(minimumSettleDuration.TotalSeconds * 360.0)
+            : 0;
+        var maxTicks = Math.Max(
+            MaxWaitTicks + minimumSettleTicks + requiredStableTicks,
+            durationTicksAllowance + MaxWaitTicks + requiredStableTicks);
+        var settleStopwatch = Stopwatch.StartNew();
 
         for (var tick = 1; tick <= maxTicks; tick++)
         {
@@ -320,7 +332,13 @@ internal sealed class ResizeProbeService
                 .ConfigureAwait(false);
 
             stableTicks = matchesTarget(last, target) ? stableTicks + 1 : 0;
-            var decision = ResizeProbeSettlePolicy.Decide(tick, stableTicks, minimumSettleTicks, requiredStableTicks);
+            var decision = ResizeProbeSettlePolicy.Decide(
+                tick,
+                stableTicks,
+                minimumSettleTicks,
+                requiredStableTicks,
+                settleStopwatch.Elapsed,
+                minimumSettleDuration);
             if (decision.Ready)
                 return new ResizeProbeSettleWaitResult(true, tick, stableTicks, decision.Reason, last);
         }

@@ -1,3 +1,5 @@
+using System;
+
 namespace BazookaLens.Diagnostics;
 
 internal static class ResizeProbeSettlePolicy
@@ -6,9 +8,11 @@ internal static class ResizeProbeSettlePolicy
         int elapsedTicks,
         int consecutiveStableTicks,
         int minimumSettleTicks,
-        int requiredStableTicks)
+        int requiredStableTicks,
+        TimeSpan elapsedDuration = default,
+        TimeSpan minimumSettleDuration = default)
     {
-        if (elapsedTicks < minimumSettleTicks)
+        if (elapsedTicks < minimumSettleTicks || (minimumSettleDuration > TimeSpan.Zero && elapsedDuration < minimumSettleDuration))
             return new ResizeProbeSettleWaitDecision(false, ResizeProbeSettleWaitReason.WaitingForMinimumTicks);
 
         if (consecutiveStableTicks < requiredStableTicks)

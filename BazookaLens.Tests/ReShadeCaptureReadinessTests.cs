@@ -384,15 +384,15 @@ public sealed class ReShadeCaptureReadinessTests
     [InlineData("Fast", true, new[] { "Levels", "CAS" }, 3)]
     [InlineData("Auto", true, new[] { "Levels", "CAS" }, 3)]
     [InlineData("Long", true, new[] { "Levels", "CAS" }, 10)]
-    [InlineData("Fast", false, new[] { "Levels", "CAS" }, 15)]
-    [InlineData("Auto", false, new[] { "Levels", "CAS" }, 30)]
+    [InlineData("Fast", false, new[] { "Levels", "CAS" }, 5)]
+    [InlineData("Auto", false, new[] { "Levels", "CAS" }, 15)]
     [InlineData("Long", false, new[] { "Levels", "CAS" }, 60)]
     [InlineData("Fast", true, new[] { "Levels", "MXAO" }, 10)]
     [InlineData("Auto", true, new[] { "Levels", "MXAO" }, 15)]
     [InlineData("Long", true, new[] { "Levels", "MXAO" }, 60)]
     [InlineData("Fast", false, new[] { "RTGI" }, 30)]
-    [InlineData("Auto", false, new[] { "RTGI" }, 120)]
-    [InlineData("Long", false, new[] { "RTGI" }, 240)]
+    [InlineData("Auto", false, new[] { "RTGI" }, 60)]
+    [InlineData("Long", false, new[] { "RTGI" }, 180)]
     public void NonDofReadinessUsesWaitPolicyAndTechniqueCatalogBudget(
         string policyName,
         bool unchangedResolution,

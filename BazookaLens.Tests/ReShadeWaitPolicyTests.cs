@@ -15,15 +15,15 @@ public sealed class ReShadeWaitPolicyTests
     [InlineData("Fast", true, true, true, 3)]
     [InlineData("Auto", true, true, true, 3)]
     [InlineData("Long", true, true, true, 10)]
-    [InlineData("Fast", true, true, false, 15)]
-    [InlineData("Auto", true, true, false, 30)]
+    [InlineData("Fast", true, true, false, 5)]
+    [InlineData("Auto", true, true, false, 15)]
     [InlineData("Long", true, true, false, 60)]
     [InlineData("Fast", true, false, true, 10)]
     [InlineData("Auto", true, false, true, 15)]
     [InlineData("Long", true, false, true, 60)]
     [InlineData("Fast", true, false, false, 30)]
-    [InlineData("Auto", true, false, false, 120)]
-    [InlineData("Long", true, false, false, 240)]
+    [InlineData("Auto", true, false, false, 60)]
+    [InlineData("Long", true, false, false, 180)]
     public void ComputeNonDofWarmupFramesMatchesSpecTable(
         string policyName,
         bool runtimeSupported,
@@ -50,7 +50,7 @@ public sealed class ReShadeWaitPolicyTests
             allTechniquesStateless: false,
             unchangedResolution: false);
 
-        Assert.Equal(120, frames);
+        Assert.Equal(60, frames);
     }
 
     [Theory]
@@ -122,14 +122,54 @@ public sealed class ReShadeWaitPolicyTests
     }
 
     [Fact]
-    public void ScaledCaptureTimingPolicyUsesShortSettleTicksForReShadeAndPreservesViewportSettleTicks()
+    public void ScaledCaptureTimingPolicyRestoresSettleFloorForReShadeAndViewportCaptures()
     {
         Assert.Equal(120, ScaledCaptureTimingPolicy.PresentationSettleTicks);
         Assert.Equal(5, ScaledCaptureTimingPolicy.PresentationStableTicks);
-        Assert.Equal(0, ScaledCaptureTimingPolicy.ReShadePresentationSettleTicks);
+        Assert.Equal(120, ScaledCaptureTimingPolicy.ReShadePresentationSettleTicks);
         Assert.Equal(5, ScaledCaptureTimingPolicy.ReShadePresentationStableTicks);
+        Assert.Equal(TimeSpan.FromMilliseconds(1500), ScaledCaptureTimingPolicy.MinimumResizeSettleDuration);
 
-        Assert.Equal((0, 5), ScaledCaptureTimingPolicy.GetSettleTicks(useReShadePostEffects: true));
+        Assert.Equal((120, 5), ScaledCaptureTimingPolicy.GetSettleTicks(useReShadePostEffects: true));
         Assert.Equal((120, 5), ScaledCaptureTimingPolicy.GetSettleTicks(useReShadePostEffects: false));
+    }
+
+    [Fact]
+    public void ResizeProbeSettlePolicyEnforcesBothTickAndWallClockDurationFloors()
+    {
+        var minDuration = TimeSpan.FromMilliseconds(1500);
+
+        // 120 ticks reached early (~800ms on 144Hz): must keep waiting for wall-clock floor.
+        var tooEarly = ResizeProbeSettlePolicy.Decide(
+            elapsedTicks: 120,
+            consecutiveStableTicks: 10,
+            minimumSettleTicks: 120,
+            requiredStableTicks: 5,
+            elapsedDuration: TimeSpan.FromMilliseconds(800),
+            minimumSettleDuration: minDuration);
+        Assert.False(tooEarly.Ready);
+        Assert.Equal(ResizeProbeSettleWaitReason.WaitingForMinimumTicks, tooEarly.Reason);
+
+        // Duration reached, but tick floor not yet met (low FPS): must keep waiting.
+        var tooFewTicks = ResizeProbeSettlePolicy.Decide(
+            elapsedTicks: 60,
+            consecutiveStableTicks: 10,
+            minimumSettleTicks: 120,
+            requiredStableTicks: 5,
+            elapsedDuration: TimeSpan.FromMilliseconds(2000),
+            minimumSettleDuration: minDuration);
+        Assert.False(tooFewTicks.Ready);
+        Assert.Equal(ResizeProbeSettleWaitReason.WaitingForMinimumTicks, tooFewTicks.Reason);
+
+        // Both floors met and stable ticks met: Ready.
+        var ready = ResizeProbeSettlePolicy.Decide(
+            elapsedTicks: 120,
+            consecutiveStableTicks: 5,
+            minimumSettleTicks: 120,
+            requiredStableTicks: 5,
+            elapsedDuration: TimeSpan.FromMilliseconds(1500),
+            minimumSettleDuration: minDuration);
+        Assert.True(ready.Ready);
+        Assert.Equal(ResizeProbeSettleWaitReason.Ready, ready.Reason);
     }
 }

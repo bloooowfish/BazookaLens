@@ -206,17 +206,14 @@ internal sealed class CaptureCoordinator
                             var willTryPostEffects = ReShadePostEffectsCapturePolicy.ShouldTryPostEffectsCaptureWithoutResize(
                                 originalOptions.Timing,
                                 this.reShadeEventBridge.IsActive);
-                            if (willTryPostEffects)
-                            {
-                                this.progressState?.SetPresetName(this.reShadeEventBridge.LastPresetPath);
-                                this.progressState?.SetStage(CaptureProgressStage.WaitingForReShadeReload, "Waiting for ReShade...");
-                            }
+                            this.progressState?.SetStage(CaptureProgressStage.ResizingTarget, $"Settling {target.Width}x{target.Height}...");
                             var (settleTicks, stableTicks) = ScaledCaptureTimingPolicy.GetSettleTicks(willTryPostEffects);
                             var settled = await ResizeProbeService.WaitForPresentationTargetSettleAsync(
                                 target,
                                 settleTicks,
                                 stableTicks,
-                                acquireToken).ConfigureAwait(false);
+                                acquireToken,
+                                ScaledCaptureTimingPolicy.MinimumResizeSettleDuration).ConfigureAwait(false);
                             if (!settled.Ready)
                                 throw new InvalidOperationException($"Capture resolution did not settle: {settled.State.ToSummary()}. No image was saved.");
                         }

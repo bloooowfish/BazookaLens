@@ -116,9 +116,9 @@ internal static class ReShadeStatelessTechniqueCatalog
 
             return normalized switch
             {
-                ReShadeWaitPolicy.Fast => 15,
+                ReShadeWaitPolicy.Fast => 5,
                 ReShadeWaitPolicy.Long => 60,
-                _ => 30,
+                _ => 15,
             };
         }
 
@@ -135,8 +135,8 @@ internal static class ReShadeStatelessTechniqueCatalog
         return normalized switch
         {
             ReShadeWaitPolicy.Fast => 30,
-            ReShadeWaitPolicy.Long => 240,
-            _ => 120,
+            ReShadeWaitPolicy.Long => 180,
+            _ => 60,
         };
     }
 }
