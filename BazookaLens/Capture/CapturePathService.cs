@@ -162,6 +162,20 @@ internal sealed class CapturePathService
         return $"bazooka-lens-{timestamp}-{id:0000}{regionSuffix}{NormalizeExtension(extension)}";
     }
 
+    internal static long TryGetFileSize(string? path)
+    {
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+                return new FileInfo(path).Length;
+        }
+        catch
+        {
+        }
+
+        return 0L;
+    }
+
     private static string NormalizeExtension(string extension)
     {
         return CapturePathTemplate.NormalizeExtension(extension);

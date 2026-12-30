@@ -18,11 +18,6 @@ internal static class ReShadeEventBridgeLogPolicy
     {
         return eventCount <= 5 || eventCount % 120 == 0;
     }
-
-    public static bool ShouldLogSkippedPostEffectsCapture(long skippedCount)
-    {
-        return skippedCount <= 5 || skippedCount % 120 == 0;
-    }
 }
 
 internal static class ReShadeEventBridgeModuleResolver

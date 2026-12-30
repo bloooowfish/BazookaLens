@@ -181,40 +181,18 @@ internal static class ScaleSectionRenderer
         ImGui.TextColored(BazookaLensTheme.MutedText, "x");
 
         var maxLabel = Loc.Tf("size.max_scale", CaptureDraftState.FormatScale(maxSafeScale));
-        var maxLabelSize = ImGui.CalcTextSize(maxLabel);
-        var maxScreenX = cardInnerRight - maxLabelSize.X;
-        if (maxScreenX > ImGui.GetItemRectMax().X + spacingX)
-        {
-            var textY = rowScreenY + ((rowHeight - maxLabelSize.Y) * 0.5f);
-            ImGui.SetCursorScreenPos(new Vector2(maxScreenX, textY));
-            ImGui.TextColored(BazookaLensTheme.MutedText, maxLabel);
-            ImGui.SetCursorScreenPos(new Vector2(ImGui.GetItemRectMin().X, rowScreenY));
-            ImGui.Dummy(new Vector2(maxLabelSize.X, rowHeight));
-            if (ImGui.IsItemHovered())
-            {
-                ImGui.SetTooltip(Loc.Tf(
-                    "size.max_scale_tooltip",
-                    ResizeProbeService.MaxDeviceRouteDimension,
-                    viewportWidth,
-                    viewportHeight,
-                    CaptureDraftState.FormatScale(CaptureScalePolicy.MaxScale)));
-            }
-        }
-        else
-        {
-            ImGui.SameLine();
-            ImGui.AlignTextToFramePadding();
-            ImGui.TextColored(BazookaLensTheme.MutedText, maxLabel);
-            if (ImGui.IsItemHovered())
-            {
-                ImGui.SetTooltip(Loc.Tf(
-                    "size.max_scale_tooltip",
-                    ResizeProbeService.MaxDeviceRouteDimension,
-                    viewportWidth,
-                    viewportHeight,
-                    CaptureDraftState.FormatScale(CaptureScalePolicy.MaxScale)));
-            }
-        }
+        DrawRightAlignedMaxScaleLabel(
+            maxLabel,
+            cardInnerRight,
+            rowScreenY,
+            rowHeight,
+            spacingX,
+            () => Loc.Tf(
+                "size.max_scale_tooltip",
+                ResizeProbeService.MaxDeviceRouteDimension,
+                viewportWidth,
+                viewportHeight,
+                CaptureDraftState.FormatScale(CaptureScalePolicy.MaxScale)));
 
         if (draftState.ScaleError is { } scaleError)
         {
@@ -308,26 +286,13 @@ internal static class ScaleSectionRenderer
         }
 
         var maxLabel = Loc.Tf("size.max_scale", CaptureDraftState.FormatScale(maxSafeScale));
-        var maxLabelSize = ImGui.CalcTextSize(maxLabel);
-        var maxScreenX = cardInnerRight - maxLabelSize.X;
-        if (maxScreenX > ImGui.GetItemRectMax().X + spacingX)
-        {
-            var textY = rowScreenY + ((rowHeight - maxLabelSize.Y) * 0.5f);
-            ImGui.SetCursorScreenPos(new Vector2(maxScreenX, textY));
-            ImGui.TextColored(BazookaLensTheme.MutedText, maxLabel);
-            ImGui.SetCursorScreenPos(new Vector2(ImGui.GetItemRectMin().X, rowScreenY));
-            ImGui.Dummy(new Vector2(maxLabelSize.X, rowHeight));
-            if (ImGui.IsItemHovered())
-                ImGui.SetTooltip(Loc.Tf("size.target_max_tooltip", ResizeProbeService.MaxDeviceRouteDimension, viewportWidth, viewportHeight));
-        }
-        else
-        {
-            ImGui.SameLine();
-            ImGui.AlignTextToFramePadding();
-            ImGui.TextColored(BazookaLensTheme.MutedText, maxLabel);
-            if (ImGui.IsItemHovered())
-                ImGui.SetTooltip(Loc.Tf("size.target_max_tooltip", ResizeProbeService.MaxDeviceRouteDimension, viewportWidth, viewportHeight));
-        }
+        DrawRightAlignedMaxScaleLabel(
+            maxLabel,
+            cardInnerRight,
+            rowScreenY,
+            rowHeight,
+            spacingX,
+            () => Loc.Tf("size.target_max_tooltip", ResizeProbeService.MaxDeviceRouteDimension, viewportWidth, viewportHeight));
 
         var capNotice = summary?.TargetCapNotice ?? solved.CapNotice;
         if (capNotice is not null)
@@ -402,6 +367,35 @@ internal static class ScaleSectionRenderer
             configuration.Save();
             draftState.SyncScaleFromConfiguration(scale, captureUiState);
         }
+    }
+
+    private static void DrawRightAlignedMaxScaleLabel(
+        string maxLabel,
+        float cardInnerRight,
+        float rowScreenY,
+        float rowHeight,
+        float spacingX,
+        Func<string> tooltipFactory)
+    {
+        var maxLabelSize = ImGui.CalcTextSize(maxLabel);
+        var maxScreenX = cardInnerRight - maxLabelSize.X;
+        if (maxScreenX > ImGui.GetItemRectMax().X + spacingX)
+        {
+            var textY = rowScreenY + ((rowHeight - maxLabelSize.Y) * 0.5f);
+            ImGui.SetCursorScreenPos(new Vector2(maxScreenX, textY));
+            ImGui.TextColored(BazookaLensTheme.MutedText, maxLabel);
+            ImGui.SetCursorScreenPos(new Vector2(ImGui.GetItemRectMin().X, rowScreenY));
+            ImGui.Dummy(new Vector2(maxLabelSize.X, rowHeight));
+        }
+        else
+        {
+            ImGui.SameLine();
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextColored(BazookaLensTheme.MutedText, maxLabel);
+        }
+
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip(tooltipFactory());
     }
 
     internal static void DrawSectionHeader(string title)

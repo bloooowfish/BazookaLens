@@ -244,31 +244,6 @@ internal sealed class ViewportCaptureService
             : Path.Combine(directory, fileName);
     }
 
-    public async Task<string> SaveTextureAsync(
-        IDalamudTextureWrap texture,
-        PreparedCaptureSave prepared,
-        string captureSource,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(texture);
-        ArgumentNullException.ThrowIfNull(prepared);
-        cancellationToken.ThrowIfCancellationRequested();
-
-        PluginServices.Log?.Information(
-            "Texture capture save requested: Source={CaptureSource}, Texture={Width}x{Height}, Format={Format}, OutputPath={OutputPath}",
-            captureSource,
-            texture.Width,
-            texture.Height,
-            prepared.Encoder.DisplayName,
-            prepared.OutputPath);
-
-        var rawFrame = await this.ReadbackRawFrameAsync(texture, cancellationToken).ConfigureAwait(false);
-        var outputPath = await this.SaveRawFrameAsync(rawFrame, prepared, cancellationToken: cancellationToken).ConfigureAwait(false);
-
-        PluginServices.Log?.Information("Texture capture saved: Source={CaptureSource}, OutputPath={OutputPath}", captureSource, outputPath);
-        return outputPath;
-    }
-
     private PreparedViewportCapture PrepareCapture(CaptureOptions options)
     {
         var viewport = ImGui.GetMainViewport();

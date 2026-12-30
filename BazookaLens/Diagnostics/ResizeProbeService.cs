@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using BazookaLens.Capture;
 using BazookaLens.Commands;
 using BazookaLens.Interop;
+using BazookaLens.Localization;
 using FFXIVClientStructs.FFXIV.Client.Graphics.Kernel;
 using NativeFramework = FFXIVClientStructs.FFXIV.Client.System.Framework.Framework;
 
@@ -356,7 +357,7 @@ internal sealed class ResizeProbeService
         if (target.Width > MaxDeviceRouteDimension || target.Height > MaxDeviceRouteDimension)
         {
             throw new InvalidOperationException(
-                $"Capture target {target.Width}x{target.Height} exceeds the {MaxDeviceRouteDimension}px per-axis safety limit. Use a smaller scale.");
+                Loc.Tf("capture.err.device_limit_generic", target.Width, target.Height, MaxDeviceRouteDimension));
         }
     }
 
@@ -369,7 +370,14 @@ internal sealed class ResizeProbeService
                 (int)Math.Min(source.Height, int.MaxValue),
                 MaxDeviceRouteDimension);
             throw new InvalidOperationException(
-                $"Capture target {target.Width}x{target.Height} exceeds the {MaxDeviceRouteDimension}px per-axis safety limit for {source.Width}x{source.Height}. Use {maxSafeScale.ToString("0.00", CultureInfo.InvariantCulture)}x or lower.");
+                Loc.Tf(
+                    "capture.err.device_limit_source",
+                    target.Width,
+                    target.Height,
+                    MaxDeviceRouteDimension,
+                    source.Width,
+                    source.Height,
+                    maxSafeScale.ToString("0.00", CultureInfo.InvariantCulture)));
         }
     }
 

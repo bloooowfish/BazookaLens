@@ -387,12 +387,7 @@ internal sealed class BazookaLensWindow : Window, IDisposable
             }
         }
 
-        var formatLabel = summary.ImageFormat switch
-        {
-            CaptureImageFormat.Jpeg => "JPEG",
-            CaptureImageFormat.Bmp => "BMP",
-            _ => "PNG",
-        };
+        var formatLabel = RecentCapturesWindow.FormatName(summary.ImageFormat);
         var modeLabel = summary.RegionEnabled ? Loc.T("main.mode.region") : Loc.T("main.mode.full");
         var shortcutSuffix = this.configuration.Shortcut is { } shortcut
             ? $" \u00B7 {shortcut}"

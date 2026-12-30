@@ -1,8 +1,5 @@
 using System;
 
-using TerraFX.Interop.DirectX;
-using TerraFX.Interop.Windows;
-
 namespace BazookaLens.Diagnostics;
 
 internal readonly record struct ReShadeResourceViewInspection(
@@ -73,45 +70,5 @@ internal readonly record struct ReShadeResourceViewInspection(
     private static string FormatPointer(nint pointer)
     {
         return $"0x{pointer.ToInt64():X}";
-    }
-}
-
-internal static unsafe class ReShadeD3D11ResourceViewInspector
-{
-    public static ReShadeResourceViewInspection Inspect(ulong viewHandle)
-    {
-        if (viewHandle == 0)
-            return ReShadeResourceViewInspection.Failure(viewHandle, "resource view handle was zero");
-
-        try
-        {
-            var view = (ID3D11View*)viewHandle;
-            using var resource = default(ComPtr<ID3D11Resource>);
-            view->GetResource(resource.GetAddressOf());
-            if (resource.Get() is null)
-                return ReShadeResourceViewInspection.Failure(viewHandle, "ID3D11View.GetResource returned null");
-
-            using var texture = default(ComPtr<ID3D11Texture2D>);
-            var hr = resource.As(&texture);
-            if (hr.FAILED || texture.Get() is null)
-                return ReShadeResourceViewInspection.Failure(viewHandle, $"resource is not ID3D11Texture2D: HRESULT=0x{hr.Value:X8}");
-
-            D3D11_TEXTURE2D_DESC desc;
-            texture.Get()->GetDesc(&desc);
-
-            return ReShadeResourceViewInspection.Success(
-                viewHandle,
-                (nint)resource.Get(),
-                (nint)texture.Get(),
-                desc.Format.ToString(),
-                desc.Width,
-                desc.Height,
-                desc.SampleDesc.Count,
-                desc.SampleDesc.Quality);
-        }
-        catch (Exception ex)
-        {
-            return ReShadeResourceViewInspection.Failure(viewHandle, $"{ex.GetType().Name}: {ex.Message}");
-        }
     }
 }

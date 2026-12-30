@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Numerics;
 using BazookaLens.Capture;
 using BazookaLens.Diagnostics;
@@ -15,7 +14,6 @@ namespace BazookaLens.Windows.Sections;
 internal static class RegionAndGuidesSectionRenderer
 {
     private const float LogicalNumberInputWidth = 64f;
-    private const float LogicalComboWidth = 156f;
 
     public static readonly string[] GuideModeLabels =
     [
@@ -35,15 +33,6 @@ internal static class RegionAndGuidesSectionRenderer
         ReShadeWaitPolicy.Auto,
         ReShadeWaitPolicy.Long,
     ];
-
-    public static readonly string[] WaitPolicyLabels =
-    [
-        "Fast",
-        "Auto",
-        "Long",
-    ];
-
-    public static readonly (string Label, double? Ratio)[] AspectDropdownEntries = BuildAspectDropdownEntries();
 
     public static string[] GetLocalizedGuideModeLabels() =>
     [
@@ -109,25 +98,6 @@ internal static class RegionAndGuidesSectionRenderer
         BazookaLensTheme.EndSurfaceCard(in guideCard);
     }
 
-    public static void DrawWaitPolicySection(Configuration configuration, float uiScale)
-    {
-        ScaleSectionRenderer.DrawSectionHeader(Loc.T("main.wait"));
-        var waitIndex = Array.IndexOf(WaitPolicies, configuration.WaitPolicy);
-        if (waitIndex < 0)
-            waitIndex = 1;
-
-        var waitLabels = GetLocalizedWaitPolicyLabels();
-        ImGui.SetNextItemWidth(BazookaLensTheme.Scaled(LogicalComboWidth, uiScale));
-        if (ImGui.Combo("##MainWaitPolicy", ref waitIndex, waitLabels, waitLabels.Length))
-        {
-            configuration.WaitPolicy = WaitPolicies[waitIndex];
-            configuration.Save();
-        }
-
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip(Loc.T("frame.wait_tooltip"));
-    }
-
     public static string GetCurrentAspectLabel(Configuration configuration)
     {
         if (!configuration.RegionEnabled || configuration.Region is not { } region)
@@ -161,24 +131,24 @@ internal static class RegionAndGuidesSectionRenderer
                 ? currentRegion.Value.Width / (double)currentRegion.Value.Height
                 : (double?)null;
 
-            for (var i = 0; i < AspectDropdownEntries.Length; i++)
+            for (var i = 0; i < RegionAspectPreset.DropdownOptions.Count; i++)
             {
-                var (label, ratio) = AspectDropdownEntries[i];
-                var isSelected = ratio is null
+                var option = RegionAspectPreset.DropdownOptions[i];
+                var isSelected = option.Ratio is null
                     ? !configuration.AspectLock
-                    : configuration.AspectLock && currentRatio.HasValue && Math.Abs(currentRatio.Value - ratio.Value) <= 0.015;
+                    : configuration.AspectLock && currentRatio.HasValue && Math.Abs(currentRatio.Value - option.Ratio.Value) <= 0.015;
 
-                var displayLabel = ratio is null ? Loc.T("frame.aspect_free") : label;
+                var displayLabel = option.Ratio is null ? Loc.T("frame.aspect_free") : option.Label;
                 if (ImGui.Selectable($"{displayLabel}##AspectOpt_{i}", isSelected))
                 {
-                    if (ratio is null)
+                    if (option.Ratio is null)
                     {
                         configuration.AspectLock = false;
                         configuration.Save();
                     }
                     else
                     {
-                        var nextRegion = RegionAspectPreset.ApplyPreset(configuration.Region, ratio, viewportWidth, viewportHeight);
+                        var nextRegion = RegionAspectPreset.ApplyPreset(configuration.Region, option.Ratio, viewportWidth, viewportHeight);
                         configuration.Region = nextRegion;
                         configuration.RegionEnabled = true;
                         configuration.AspectLock = true;
@@ -629,22 +599,5 @@ internal static class RegionAndGuidesSectionRenderer
         configuration.RegionEnabled = true;
         configuration.Save();
         draftState.SyncRegion(nextRegion);
-    }
-
-    private static (string Label, double? Ratio)[] BuildAspectDropdownEntries()
-    {
-        var entries = new List<(string Label, double? Ratio)>(16)
-        {
-            ("Free", null),
-        };
-
-        foreach (var preset in RegionAspectPreset.RatioPresets)
-        {
-            entries.Add((preset.Label, preset.Ratio));
-            if (preset.CanFlip && preset.FlippedLabel is not null && preset.FlippedRatio is not null)
-                entries.Add((preset.FlippedLabel, preset.FlippedRatio));
-        }
-
-        return entries.ToArray();
     }
 }

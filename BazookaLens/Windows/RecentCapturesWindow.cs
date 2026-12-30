@@ -370,7 +370,7 @@ internal sealed class RecentCapturesWindow : Window, IDisposable
             ImGui.TextColored(BazookaLensTheme.InfoText, Loc.Tf("gallery.tooltip.preset", entry.PresetName));
 
         if (hasRaw)
-            ImGui.TextColored(BazookaLensTheme.InfoText, $"[RAW] {Path.GetFileName(entry.RawFilePath)}");
+            ImGui.TextColored(BazookaLensTheme.InfoText, Loc.Tf("gallery.tooltip.raw_file", Path.GetFileName(entry.RawFilePath) ?? string.Empty));
 
         ImGui.TextColored(
             BazookaLensTheme.MutedText,
@@ -384,7 +384,7 @@ internal sealed class RecentCapturesWindow : Window, IDisposable
         ImGui.EndTooltip();
     }
 
-    private static string FormatName(CaptureImageFormat format)
+    internal static string FormatName(CaptureImageFormat format)
     {
         return format switch
         {

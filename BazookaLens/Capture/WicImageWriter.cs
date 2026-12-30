@@ -699,14 +699,7 @@ internal static unsafe class WicImageWriter
         int bytesPerPixel,
         CancellationToken cancellationToken)
     {
-        var srcWicFormat = dxgiFormat switch
-        {
-            DXGI_FORMAT.DXGI_FORMAT_R10G10B10A2_UNORM => GUID.GUID_WICPixelFormat32bppRGBA1010102,
-            DXGI_FORMAT.DXGI_FORMAT_R16G16B16A16_FLOAT => GUID.GUID_WICPixelFormat64bppRGBAHalf,
-            DXGI_FORMAT.DXGI_FORMAT_R16G16B16A16_UNORM => GUID.GUID_WICPixelFormat64bppRGBA,
-            DXGI_FORMAT.DXGI_FORMAT_R32G32B32A32_FLOAT => GUID.GUID_WICPixelFormat128bppRGBAFloat,
-            _ => throw new NotSupportedException($"Unsupported high bit-depth DXGI format {dxgiFormat}."),
-        };
+        var srcWicFormat = GetHighBitDepthWicFormat(dxgiFormat);
 
         var width = frame.Width;
         var height = frame.Height;
@@ -977,48 +970,17 @@ internal static unsafe class WicImageWriter
             var (scaledW, scaledH) = ComputeScaledDimensions(outputWidth, outputHeight, limit);
             if (scaledW != outputWidth || scaledH != outputHeight)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                using var scaler = default(ComPtr<IWICBitmapScaler>);
-                ThrowIfFailed(
-                    factory->CreateBitmapScaler(scaler.GetAddressOf()),
-                    "IWICImagingFactory.CreateBitmapScaler");
-                ThrowIfFailed(
-                    scaler.Get()->Initialize(
-                        bgrSource.Get(),
-                        (uint)scaledW,
-                        (uint)scaledH,
-                        WICBitmapInterpolationMode.WICBitmapInterpolationModeHighQualityCubic),
-                    "IWICBitmapScaler.Initialize");
-
+                var scaled = CreateScaledBgr24Source(
+                    factory,
+                    bgrSource.Get(),
+                    outputWidth,
+                    outputHeight,
+                    scaledW,
+                    scaledH,
+                    cancellationToken);
                 outputWidth = scaledW;
                 outputHeight = scaledH;
-
-                Guid scaledFormat = default;
-                ThrowIfFailed(scaler.Get()->GetPixelFormat(&scaledFormat), "IWICBitmapScaler.GetPixelFormat");
-                if (scaledFormat == GUID.GUID_WICPixelFormat24bppBGR)
-                {
-                    var result = default(ComPtr<IWICBitmapSource>);
-                    ThrowIfFailed(scaler.As(ref result), "IWICBitmapScaler.QueryInterface(IWICBitmapSource)");
-                    return result;
-                }
-
-                using var postConverter = default(ComPtr<IWICFormatConverter>);
-                ThrowIfFailed(
-                    factory->CreateFormatConverter(postConverter.GetAddressOf()),
-                    "IWICImagingFactory.CreateFormatConverter");
-                var dstFormat = GUID.GUID_WICPixelFormat24bppBGR;
-                ThrowIfFailed(
-                    postConverter.Get()->Initialize(
-                        (IWICBitmapSource*)scaler.Get(),
-                        &dstFormat,
-                        WICBitmapDitherType.WICBitmapDitherTypeNone,
-                        null,
-                        0.0,
-                        WICBitmapPaletteType.WICBitmapPaletteTypeMedianCut),
-                    "IWICFormatConverter.Initialize");
-                var convertedResult = default(ComPtr<IWICBitmapSource>);
-                ThrowIfFailed(postConverter.As(ref convertedResult), "IWICFormatConverter.QueryInterface(IWICBitmapSource)");
-                return convertedResult;
+                return scaled;
             }
         }
 
@@ -1223,6 +1185,15 @@ internal static unsafe class WicImageWriter
         }
     }
 
+    private static Guid GetHighBitDepthWicFormat(DXGI_FORMAT dxgiFormat) => dxgiFormat switch
+    {
+        DXGI_FORMAT.DXGI_FORMAT_R10G10B10A2_UNORM => GUID.GUID_WICPixelFormat32bppRGBA1010102,
+        DXGI_FORMAT.DXGI_FORMAT_R16G16B16A16_FLOAT => GUID.GUID_WICPixelFormat64bppRGBAHalf,
+        DXGI_FORMAT.DXGI_FORMAT_R16G16B16A16_UNORM => GUID.GUID_WICPixelFormat64bppRGBA,
+        DXGI_FORMAT.DXGI_FORMAT_R32G32B32A32_FLOAT => GUID.GUID_WICPixelFormat128bppRGBAFloat,
+        _ => throw new NotSupportedException($"Unsupported high bit-depth DXGI format {dxgiFormat}."),
+    };
+
     private static void ConvertHighBitDepthToBgr24Buffer(
         IWICImagingFactory* factory,
         RawImageFrame frame,
@@ -1232,14 +1203,7 @@ internal static unsafe class WicImageWriter
         int dstStride,
         CancellationToken cancellationToken)
     {
-        var srcWicFormat = dxgiFormat switch
-        {
-            DXGI_FORMAT.DXGI_FORMAT_R10G10B10A2_UNORM => GUID.GUID_WICPixelFormat32bppRGBA1010102,
-            DXGI_FORMAT.DXGI_FORMAT_R16G16B16A16_FLOAT => GUID.GUID_WICPixelFormat64bppRGBAHalf,
-            DXGI_FORMAT.DXGI_FORMAT_R16G16B16A16_UNORM => GUID.GUID_WICPixelFormat64bppRGBA,
-            DXGI_FORMAT.DXGI_FORMAT_R32G32B32A32_FLOAT => GUID.GUID_WICPixelFormat128bppRGBAFloat,
-            _ => throw new NotSupportedException($"Unsupported high bit-depth DXGI format {dxgiFormat}."),
-        };
+        var srcWicFormat = GetHighBitDepthWicFormat(dxgiFormat);
 
         var width = frame.Width;
         var height = frame.Height;

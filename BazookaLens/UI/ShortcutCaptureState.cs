@@ -1,3 +1,4 @@
+using BazookaLens.Localization;
 using Dalamud.Game.ClientState.Keys;
 
 namespace BazookaLens.UI;
@@ -7,10 +8,9 @@ internal sealed class ShortcutCaptureState
     private static readonly VirtualKey Escape = (VirtualKey)0x1B;
     private static readonly VirtualKey Backspace = (VirtualKey)0x08;
     private static readonly VirtualKey Delete = (VirtualKey)0x2E;
-    private const string DuplicateModifierError = "Shortcut cannot include duplicate modifiers.";
-    private const string MaxModifiersError = "Shortcut can include at most two modifiers.";
 
     private readonly List<VirtualKey> pendingKeys = [];
+    private bool isModifierCountError;
 
     public IReadOnlyList<VirtualKey> PendingKeys => this.pendingKeys;
 
@@ -39,6 +39,7 @@ internal sealed class ShortcutCaptureState
     public ShortcutCaptureResult RecordKey(VirtualKey key)
     {
         this.Error = null;
+        this.isModifierCountError = false;
 
         if (key == Escape)
         {
@@ -57,7 +58,7 @@ internal sealed class ShortcutCaptureState
         this.Shortcut = null;
 
         if (!KeyboardShortcutValidator.IsKeyboardKey(key))
-            return this.Invalid("Shortcut must use keyboard keys only.");
+            return this.Invalid(Loc.T("shortcut.err.keyboard_only"));
 
         var normalized = KeyboardShortcutValidator.NormalizeKey(key);
         if (KeyboardShortcutValidator.IsModifier(normalized))
@@ -65,7 +66,7 @@ internal sealed class ShortcutCaptureState
 
         var keys = this.pendingKeys.Append(normalized).ToArray();
         if (!KeyboardShortcutValidator.TryCreate(keys, out var shortcut, out var error))
-            return this.Invalid(error ?? "Shortcut is invalid.");
+            return this.Invalid(error ?? Loc.T("shortcut.err.invalid"));
 
         this.pendingKeys.Clear();
         this.Shortcut = shortcut;
@@ -86,20 +87,29 @@ internal sealed class ShortcutCaptureState
         }
 
         var removedCount = this.pendingKeys.RemoveAll(key => !heldModifiers.Contains(key));
-        if (removedCount > 0 && this.Error is DuplicateModifierError or MaxModifiersError)
+        if (removedCount > 0 && this.isModifierCountError)
+        {
             this.Error = null;
+            this.isModifierCountError = false;
+        }
     }
 
     private ShortcutCaptureResult RecordModifier(VirtualKey modifier)
     {
         if (this.pendingKeys.Contains(modifier))
-            return this.Invalid(DuplicateModifierError);
+            return this.InvalidModifierError(Loc.T("shortcut.err.duplicate_modifier"));
 
         if (this.pendingKeys.Count >= 2)
-            return this.Invalid(MaxModifiersError);
+            return this.InvalidModifierError(Loc.T("shortcut.err.max_modifiers"));
 
         this.pendingKeys.Add(modifier);
         return ShortcutCaptureResult.Pending();
+    }
+
+    private ShortcutCaptureResult InvalidModifierError(string error)
+    {
+        this.isModifierCountError = true;
+        return this.Invalid(error);
     }
 
     private ShortcutCaptureResult Invalid(string error)
@@ -113,6 +123,7 @@ internal sealed class ShortcutCaptureState
         this.pendingKeys.Clear();
         this.Shortcut = null;
         this.Error = null;
+        this.isModifierCountError = false;
         this.IsCanceled = false;
     }
 

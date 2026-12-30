@@ -53,10 +53,6 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
     private long finishEffectsCount;
     private long setCurrentPresetPathCount;
     private long lastEventUnixMs;
-    private long lastInitEffectRuntimeSequence;
-    private long lastReloadedEffectsSequence;
-    private long lastFinishEffectsSequence;
-    private long lastSetCurrentPresetPathSequence;
     private long moduleResolverHitCount;
     private long resourceViewInspectionFailureCount;
     private string? lastFinishEffectsRtvDescription;
@@ -182,28 +178,6 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
         {
             return this.BuildStatusTextUnsafe("ReShade event bridge status.");
         }
-    }
-
-    public ReShadeEventCounts GetEventCounts()
-    {
-        return new ReShadeEventCounts(
-            Interlocked.Read(ref this.initEffectRuntimeCount),
-            Interlocked.Read(ref this.reloadedEffectsCount),
-            Interlocked.Read(ref this.beginEffectsCount),
-            Interlocked.Read(ref this.finishEffectsCount));
-    }
-
-    public ReShadeEventSnapshot GetEventSnapshot()
-    {
-        return new ReShadeEventSnapshot(
-            Interlocked.Read(ref this.initEffectRuntimeCount),
-            Interlocked.Read(ref this.reloadedEffectsCount),
-            Interlocked.Read(ref this.finishEffectsCount),
-            Interlocked.Read(ref this.setCurrentPresetPathCount),
-            Interlocked.Read(ref this.lastInitEffectRuntimeSequence),
-            Interlocked.Read(ref this.lastReloadedEffectsSequence),
-            Interlocked.Read(ref this.lastFinishEffectsSequence),
-            Interlocked.Read(ref this.lastSetCurrentPresetPathSequence));
     }
 
     public bool IsActive
@@ -384,51 +358,6 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
     }
 
     public string? LastPresetPath => Volatile.Read(ref this.lastPresetPath);
-
-    public string? LastActiveDofName
-    {
-        get
-        {
-            lock (this.gate)
-                return this.lastActiveDofName;
-        }
-    }
-
-    public bool? LastEffectsEnabled
-    {
-        get
-        {
-            lock (this.gate)
-                return this.lastEffectsEnabled;
-        }
-    }
-
-    public int? LastEnabledTechniqueCount
-    {
-        get
-        {
-            lock (this.gate)
-                return this.lastEnabledTechniqueCount;
-        }
-    }
-
-    public string? LastRuntimeVersion
-    {
-        get
-        {
-            lock (this.gate)
-                return this.lastRuntimeVersion;
-        }
-    }
-
-    public float? LastMeasuredFocus
-    {
-        get
-        {
-            lock (this.gate)
-                return this.lastMeasuredFocus;
-        }
-    }
 
     public ReShadePostEffectsCaptureRequest ArmNextPostEffectsCapture(
         CaptureRegion? region,
@@ -1160,22 +1089,6 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
                 Interlocked.Exchange(ref this.runtimeInspectionDirty, 1);
             }
             var total = Interlocked.Increment(ref this.totalEventCount);
-            switch (eventType)
-            {
-                case ReShadeObservedEvent.InitEffectRuntime:
-                    Interlocked.Exchange(ref this.lastInitEffectRuntimeSequence, total);
-                    break;
-                case ReShadeObservedEvent.ReShadeReloadedEffects:
-                    Interlocked.Exchange(ref this.lastReloadedEffectsSequence, total);
-                    break;
-                case ReShadeObservedEvent.ReShadeFinishEffects:
-                    Interlocked.Exchange(ref this.lastFinishEffectsSequence, total);
-                    break;
-                case ReShadeObservedEvent.ReShadeSetCurrentPresetPath:
-                    Interlocked.Exchange(ref this.lastSetCurrentPresetPathSequence, total);
-                    break;
-            }
-
             var eventCount = eventType switch
             {
                 ReShadeObservedEvent.InitEffectRuntime => Interlocked.Increment(ref this.initEffectRuntimeCount),
@@ -1223,10 +1136,6 @@ internal sealed unsafe class ReShadeEventBridge : IDisposable
         Interlocked.Exchange(ref this.finishEffectsCount, 0);
         Interlocked.Exchange(ref this.setCurrentPresetPathCount, 0);
         Interlocked.Exchange(ref this.lastEventUnixMs, 0);
-        Interlocked.Exchange(ref this.lastInitEffectRuntimeSequence, 0);
-        Interlocked.Exchange(ref this.lastReloadedEffectsSequence, 0);
-        Interlocked.Exchange(ref this.lastFinishEffectsSequence, 0);
-        Interlocked.Exchange(ref this.lastSetCurrentPresetPathSequence, 0);
         Interlocked.Exchange(ref this.moduleResolverHitCount, 0);
         Interlocked.Exchange(ref this.resourceViewInspectionFailureCount, 0);
         Interlocked.Exchange(ref this.postEffectsCaptureCompletedCount, 0);

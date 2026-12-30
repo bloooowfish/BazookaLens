@@ -340,7 +340,7 @@ public sealed class Plugin : IDalamudPlugin
 
         CommandManager.AddHandler(CommandName, new CommandInfo(this.commandRouter.OnCommand)
         {
-            HelpMessage = "Open Bazooka Lens. Use /blens help for commands.",
+            HelpMessage = Loc.T("chat.command_help"),
         });
 
         this.reShadeEventBridge.TriggerBackgroundProbe();
@@ -595,15 +595,7 @@ public sealed class Plugin : IDalamudPlugin
             Log.Warning(ex, "Failed to generate 320px thumbnail for capture: {Path}", savedPath);
         }
 
-        var fileSizeBytes = 0L;
-        try
-        {
-            if (File.Exists(savedPath))
-                fileSizeBytes = new FileInfo(savedPath).Length;
-        }
-        catch
-        {
-        }
+        var fileSizeBytes = CapturePathService.TryGetFileSize(savedPath);
 
         if (job.AutoCopyFile && !ClipboardService.TryCopyFileToClipboard(savedPath, out var clipError))
             Log.Warning("Auto-copy captured file to clipboard failed: {Error}", clipError ?? "<unknown>");
@@ -674,7 +666,7 @@ public sealed class Plugin : IDalamudPlugin
             Loc.T("toast.save_failed"),
             error,
             TimeSpan.FromSeconds(5));
-        ChatGui.PrintError($"Bazooka Lens save failed: {error}");
+        ChatGui.PrintError(Loc.Tf("chat.save_failed", error));
         Log.Error("Async capture save failed: {Error}", error);
     }
 
@@ -831,7 +823,7 @@ public sealed class Plugin : IDalamudPlugin
         catch (Exception ex)
         {
             PluginServices.Log.Error(ex, "{CaptureSource} capture failed.", source);
-            PluginServices.ChatGui.PrintError($"Bazooka Lens {source.ToLowerInvariant()} capture failed: {ex.Message}");
+            PluginServices.ChatGui.PrintError(Loc.Tf("chat.capture_failed", source.ToLowerInvariant(), ex.Message));
         }
     }
 

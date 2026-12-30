@@ -1,5 +1,4 @@
 using System;
-using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -295,7 +294,7 @@ internal sealed class CaptureRequestService
                         Guid? historyEntryId = null;
                         if (this.historyService is not null && !string.IsNullOrWhiteSpace(result.OutputPath))
                         {
-                            var fileSize = TryGetFileSize(result.OutputPath);
+                            var fileSize = CapturePathService.TryGetFileSize(result.OutputPath);
                             var format = formatOverride ?? this.settingsProvider.ResolveImageFormat(profileOverride);
                             var entry = this.historyService.RecordCapture(
                                 result.OutputPath,
@@ -421,18 +420,6 @@ internal sealed class CaptureRequestService
         }
 
         return options;
-    }
-
-    private static long TryGetFileSize(string path)
-    {
-        try
-        {
-            return File.Exists(path) ? new FileInfo(path).Length : 0L;
-        }
-        catch
-        {
-            return 0L;
-        }
     }
 
     private static string BuildSuccessToastTitle(CaptureResult result)

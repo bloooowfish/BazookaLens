@@ -1,3 +1,5 @@
+using BazookaLens.Localization;
+
 namespace BazookaLens.Diagnostics;
 
 internal readonly record struct ReShadeDofState(string Name, float Blend, ulong FocusView, string EffectFile = "", ulong Technique = 0);
@@ -59,7 +61,6 @@ internal sealed class ReShadeCaptureReadiness : IDisposable
     internal const int LongPolicyEarlyLockMinFrames = 60;
     internal const int LongPolicyEarlyLockRequiredIdenticalSamples = 20;
     internal static readonly TimeSpan LongPolicyEarlyLockMinDuration = TimeSpan.FromMilliseconds(1000);
-    private const string DefaultReason = "Waiting for matching ReShade output";
     private readonly int extraFrames;
     private readonly ReShadeWaitPolicy waitPolicy;
     private readonly bool unchangedResolution;
@@ -71,7 +72,6 @@ internal sealed class ReShadeCaptureReadiness : IDisposable
         public int Stable;
         public int IdenticalStreak;
         public int LastFrame;
-        public TimeSpan UnchangedSince;
         public readonly Queue<(TimeSpan Time, float Value)> BandWindow = new();
         public float BandAnchorMin = float.NaN;
         public float BandAnchorMax = float.NaN;
@@ -103,13 +103,13 @@ internal sealed class ReShadeCaptureReadiness : IDisposable
     public nint Runtime { get; private set; }
     public int Frames { get; private set; }
     public bool IsDelayMet { get; private set; }
-    public string Reason { get; private set; } = DefaultReason;
+    public string Reason { get; private set; } = Loc.T("hud.detail.readiness_default");
     public ReShadeReadinessSnapshot Snapshot { get; private set; }
 
     public static int FramesToConverge(float blend)
     {
         if (!float.IsFinite(blend) || blend <= 0 || blend > 1)
-            throw new InvalidOperationException("The DOF focus speed is invalid or prevents focus convergence.");
+            throw new InvalidOperationException(Loc.T("capture.err.dof_focus_speed_invalid"));
         return blend >= 1 ? 1 : checked((int)Math.Ceiling(Math.Log(0.001) / Math.Log(1.0 - blend)));
     }
 
@@ -121,7 +121,7 @@ internal sealed class ReShadeCaptureReadiness : IDisposable
         this.Reset(now);
         this.Runtime = 0;
         this.IsDelayMet = false;
-        this.Reason = DefaultReason;
+        this.Reason = Loc.T("hud.detail.readiness_default");
         this.Snapshot = CreateDefaultSnapshot(this.Reason);
     }
 
@@ -143,7 +143,7 @@ internal sealed class ReShadeCaptureReadiness : IDisposable
         if (current.Loading)
         {
             this.IsDelayMet = false;
-            this.Reason = "Waiting for ReShade effects to load";
+            this.Reason = Loc.T("hud.detail.readiness_loading");
             this.Snapshot = new ReShadeReadinessSnapshot(
                 Loading: true,
                 IsFallback: isFallback,
@@ -190,8 +190,6 @@ internal sealed class ReShadeCaptureReadiness : IDisposable
             if (sample(effect) is { } focus)
             {
                 anySample = true;
-                if (focus != history.Last || this.Frames - history.LastFrame > requiredStableSamplesForPolicy)
-                    history.UnchangedSince = now;
                 UpdateBandHistory(
                     history,
                     focus,
@@ -248,10 +246,10 @@ internal sealed class ReShadeCaptureReadiness : IDisposable
 
         if (!ready)
             this.Reason = hasDofEffects
-                ? $"Waiting for focus stability ({this.Frames}/{minimum} frames)"
-                : $"Settling ReShade ({this.Frames}/{minimum} frames)";
+                ? Loc.Tf("hud.detail.readiness_focus", this.Frames, minimum)
+                : Loc.Tf("hud.detail.readiness_settling", this.Frames, minimum);
         else
-            this.Reason = additional < this.extraFrames ? $"Additional capture delay ({additional}/{this.extraFrames} frames)" : "Checking capture frame";
+            this.Reason = additional < this.extraFrames ? Loc.Tf("hud.detail.readiness_extra", additional, this.extraFrames) : Loc.T("hud.detail.readiness_checking");
 
         var isEarlyLocking = hasDofEffects && !inExtraDelay && allPositiveIdentical && (minimum > earlyLockMinFramesForPolicy || earlyLocked);
         var stableSamples = hasDofEffects && !inExtraDelay ? minIdenticalStreak : 0;

@@ -103,20 +103,6 @@ internal readonly record struct RegionAspectPreset(
             NextLabel: this.Label);
     }
 
-    public string BuildTooltip(RegionAspectPresetState state)
-    {
-        if (this.Ratio is null)
-            return "Free aspect ratio";
-
-        if (state.IsActive && this.CanFlip)
-            return $"Flip to {state.NextLabel}";
-
-        if (this.CanFlip)
-            return $"Apply {this.Label} (click again for {this.FlippedLabel})";
-
-        return $"Apply {this.Label}";
-    }
-
     public static CaptureRegion ApplyOrFlip(
         CaptureRegion? current,
         RegionAspectPreset preset,

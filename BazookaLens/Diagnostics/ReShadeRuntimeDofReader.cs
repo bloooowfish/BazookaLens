@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Text;
+using BazookaLens.Localization;
 
 namespace BazookaLens.Diagnostics;
 
@@ -41,7 +42,7 @@ internal static unsafe class ReShadeRuntimeDofReader
             foreach (var technique in group.Where(t => t.Enabled))
             {
                 if (group.Count() != 1)
-                    throw new InvalidOperationException($"ReShade cannot distinguish two copies of {technique.Name} in {technique.File}.");
+                    throw new InvalidOperationException(Loc.Tf("capture.err.dof_duplicate", technique.Name, technique.File));
                 var file = Encoding.UTF8.GetBytes(technique.File + "\0");
                 fixed (byte* filename = file)
                 {
@@ -143,7 +144,7 @@ internal static unsafe class ReShadeRuntimeDofReader
         var handle = Find(runtime, slot, file, name);
         if (handle == 0 && !alternate.IsEmpty)
             handle = Find(runtime, slot, file, alternate);
-        return handle != 0 ? handle : throw new InvalidOperationException("The active DOF does not expose its focus state. Capture was stopped to avoid saving an unfocused image.");
+        return handle != 0 ? handle : throw new InvalidOperationException(Loc.T("capture.err.dof_no_focus_state"));
     }
 
     private static float ReadFloat(nint runtime, byte* file, ReadOnlySpan<byte> name, ReadOnlySpan<byte> alternate = default)

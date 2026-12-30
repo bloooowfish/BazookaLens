@@ -293,7 +293,7 @@ internal static class LastCaptureFooterRenderer
                 : string.Empty;
             var status = $"{sizePrefix}{fileName}";
             var detail = lastResult.OutputWidth > 0 && lastResult.OutputHeight > 0 && !string.IsNullOrEmpty(lastResult.CaptureSource)
-                ? $"{lastResult.Message} ({lastResult.OutputWidth}x{lastResult.OutputHeight}, {lastResult.CaptureSource})\n{lastResult.OutputPath}"
+                ? $"{lastResult.Message} ({lastResult.OutputWidth}\u00D7{lastResult.OutputHeight}, {lastResult.CaptureSource})\n{lastResult.OutputPath}"
                 : $"{lastResult.Message}\n{lastResult.OutputPath}";
             var color = lastResult.Recovery.HasWarnings ? BazookaLensTheme.WarningText : BazookaLensTheme.SuccessText;
             return (status, detail, color);

@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 
 using BazookaLens.Capture;
 using BazookaLens.Diagnostics;
+using BazookaLens.Localization;
 
 namespace BazookaLens.Commands;
 
@@ -600,7 +601,7 @@ internal sealed class CommandRouter
         catch (CaptureUserCanceledException)
         {
             PluginServices.Log.Information("Command {CommandId} shoot canceled by user.", commandId);
-            PluginServices.ChatGui.Print("Bazooka Lens: capture canceled.");
+            PluginServices.ChatGui.Print(Loc.T("chat.capture_canceled"));
         }
         catch (OperationCanceledException) when (this.unloadToken.IsCancellationRequested)
         {
@@ -609,7 +610,7 @@ internal sealed class CommandRouter
         catch (Exception ex)
         {
             PluginServices.Log.Error(ex, "Command {CommandId} shoot failed.", commandId);
-            PluginServices.ChatGui.PrintError($"Bazooka Lens shoot failed: {ex.Message}");
+            PluginServices.ChatGui.PrintError(Loc.Tf("chat.shoot_failed", ex.Message));
         }
     }
 
@@ -619,20 +620,20 @@ internal sealed class CommandRouter
         {
             if (this.applyProfile is null)
             {
-                PluginServices.ChatGui.PrintError("Bazooka Lens: profile switching is not available.");
+                PluginServices.ChatGui.PrintError(Loc.T("chat.profile_unavailable"));
                 return;
             }
 
             PluginServices.Log.Information("Command {CommandId} profile switch requested: Profile={ProfileName}", commandId, profileName);
             if (this.applyProfile(profileName))
-                PluginServices.ChatGui.Print($"Bazooka Lens: applied profile '{profileName}'.");
+                PluginServices.ChatGui.Print(Loc.Tf("chat.profile_applied", profileName));
             else
-                PluginServices.ChatGui.PrintError($"Bazooka Lens: profile '{profileName}' not found.");
+                PluginServices.ChatGui.PrintError(Loc.Tf("chat.profile_not_found", profileName));
         }
         catch (Exception ex)
         {
             PluginServices.Log.Error(ex, "Command {CommandId} profile switch failed.", commandId);
-            PluginServices.ChatGui.PrintError($"Bazooka Lens profile failed: {ex.Message}");
+            PluginServices.ChatGui.PrintError(Loc.Tf("chat.profile_failed", ex.Message));
         }
     }
 
@@ -648,12 +649,12 @@ internal sealed class CommandRouter
                 UseShellExecute = true,
             });
 
-            PluginServices.ChatGui.Print($"Bazooka Lens: opened screenshot folder {directory}");
+            PluginServices.ChatGui.Print(Loc.Tf("chat.opened_folder", directory));
         }
         catch (Exception ex)
         {
             PluginServices.Log.Error(ex, "Command {CommandId} open-folder failed.", commandId);
-            PluginServices.ChatGui.PrintError($"Bazooka Lens open-folder failed: {ex.Message}");
+            PluginServices.ChatGui.PrintError(Loc.Tf("chat.open_folder_failed", ex.Message));
         }
     }
 

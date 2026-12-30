@@ -8,8 +8,6 @@ internal static partial class NativeMethods
 
     internal const uint SwpNoSize = 0x0001;
     internal const uint SwpNoMove = 0x0002;
-    internal const uint SwpNoZOrder = 0x0004;
-    internal const uint SwpNoActivate = 0x0010;
     internal const uint SwpShowWindow = 0x0040;
     internal const uint SwpFrameChanged = 0x0020;
 
@@ -19,7 +17,6 @@ internal static partial class NativeMethods
     internal const uint CfDib = 8;
     internal const uint CfHDrop = 15;
     internal const uint GmemMoveable = 0x0002;
-    internal const uint GmemZeroInit = 0x0040;
 
     [LibraryImport("kernel32", EntryPoint = "GetProcAddress", StringMarshalling = StringMarshalling.Utf8)]
     internal static partial nint GetProcAddress(nint hModule, string procName);

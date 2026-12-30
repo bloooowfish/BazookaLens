@@ -88,7 +88,6 @@ internal sealed class CaptureLoupeWindow : Window, IDisposable
     private bool isLoading;
     private string? loadError;
     private Guid? activeEntryId;
-    private string? activeImagePath;
     private bool viewingRaw;
     private LoupeZoomMode zoomMode = LoupeZoomMode.Actual100;
     private Vector2 panOffset = Vector2.Zero;
@@ -315,12 +314,7 @@ internal sealed class CaptureLoupeWindow : Window, IDisposable
             ImGui.SetTooltip(Loc.T("footer.tooltip.folder"));
 
         // Two-tone metadata line: bright resolution + muted file metadata (+ info RAW badge).
-        var formatLabel = entry.Format switch
-        {
-            CaptureImageFormat.Jpeg => "JPEG",
-            CaptureImageFormat.Bmp => "BMP",
-            _ => "PNG",
-        };
+        var formatLabel = RecentCapturesWindow.FormatName(entry.Format);
         var presetSuffix = string.IsNullOrWhiteSpace(entry.PresetName) ? string.Empty : $" \u00B7 {entry.PresetName}";
         ImGui.TextColored(
             BazookaLensTheme.PrimaryText,
@@ -494,7 +488,6 @@ internal sealed class CaptureLoupeWindow : Window, IDisposable
             this.loadedTexture = null;
             this.isLoading = true;
             this.loadError = null;
-            this.activeImagePath = imagePath;
 
             newCts = new CancellationTokenSource();
             this.activeLoadCts = newCts;

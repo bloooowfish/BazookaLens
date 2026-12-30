@@ -29,10 +29,55 @@ public partial class LocalizationTests
             Assert.False(string.IsNullOrWhiteSpace(en[key]), $"Blank value in en.json for '{key}'");
             Assert.False(string.IsNullOrWhiteSpace(ko[key]), $"Blank value in ko.json for '{key}'");
 
-            Assert.Equal(
-                ExtractPlaceholderIndices(en[key]),
-                ExtractPlaceholderIndices(ko[key]));
+            var enIndices = ExtractPlaceholderIndices(en[key]);
+            var koIndices = ExtractPlaceholderIndices(ko[key]);
+            Assert.Equal(enIndices, koIndices);
+
+            if (enIndices.Length > 0)
+            {
+                Assert.Equal(Enumerable.Range(0, enIndices.Length).ToArray(), enIndices);
+                var sampleArgs = Enumerable.Range(0, enIndices.Length).Select(i => (object)$"arg{i}").ToArray();
+                _ = string.Format(System.Globalization.CultureInfo.InvariantCulture, en[key], sampleArgs);
+                _ = string.Format(System.Globalization.CultureInfo.InvariantCulture, ko[key], sampleArgs);
+            }
         }
+    }
+
+    [Fact]
+    public void HudFontGlyphRangeBuilder_CoversAllHudAndFeedbackLocaleStringsAndSymbols()
+    {
+        var en = Loc.GetTable("en");
+        var ko = Loc.GetTable("ko");
+
+        foreach (var (lang, table) in new[] { ("en", en), ("ko", ko) })
+        {
+            foreach (var (key, value) in table)
+            {
+                if (!key.StartsWith("hud.", StringComparison.Ordinal) &&
+                    !key.StartsWith("feedback.", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                Assert.True(
+                    HudFontGlyphRangeBuilder.SupportsText(value),
+                    $"HUD font glyph set missing character(s) for {lang}:{key} = \"{value}\"");
+            }
+        }
+
+        Assert.True(HudFontGlyphRangeBuilder.SupportsText("\u00D7\u00B7\u203A\u2026\u2192"));
+    }
+
+    [Fact]
+    public void KoreanLocale_PreservesFixedTerminologyAndParticleSafety()
+    {
+        var ko = Loc.GetTable("ko");
+        Assert.Equal("반전", ko["mini.flip"]);
+        Assert.Contains("해상도가", ko["summary.err.exceeds_limit"], StringComparison.Ordinal);
+        Assert.Contains("캡처 방식", ko["settings.format.embed_metadata_tooltip"], StringComparison.Ordinal);
+        Assert.Contains("우선", ko["settings.language_tooltip"], StringComparison.Ordinal);
+        Assert.Contains("원본 (RAW)", ko["loupe.before_raw"], StringComparison.Ordinal);
+        Assert.Contains("원본 (RAW)", ko["gallery.tooltip.raw_file"], StringComparison.Ordinal);
     }
 
     [Theory]

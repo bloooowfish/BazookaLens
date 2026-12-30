@@ -5,6 +5,8 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 
+using BazookaLens.Localization;
+
 namespace BazookaLens.Capture;
 
 internal sealed record CaptureSaveJob(
@@ -98,7 +100,7 @@ internal sealed class AsyncCaptureSaveQueue : IDisposable
         {
             var outputPath = await saveFunc(job, ct).ConfigureAwait(false);
             var rawPath = job.RawFrame is not null ? job.RawOutputPath : null;
-            return new CaptureSaveOutcome(outputPath, rawPath, TryGetFileSize(outputPath), Thumbnail: null);
+            return new CaptureSaveOutcome(outputPath, rawPath, CapturePathService.TryGetFileSize(outputPath), Thumbnail: null);
         };
     }
 
@@ -294,12 +296,12 @@ internal sealed class AsyncCaptureSaveQueue : IDisposable
         {
             var fallbackDirectory = this.fallbackDirectoryProvider();
             if (string.IsNullOrWhiteSpace(fallbackDirectory))
-                return CreateFailureCompletion(job, $"Save failed: {primaryException.Message} (fallback directory unavailable).");
+                return CreateFailureCompletion(job, Loc.Tf("capture.err.save_failed_no_fallback", primaryException.Message));
 
             Directory.CreateDirectory(fallbackDirectory);
             var fileName = Path.GetFileName(job.PreparedSave.OutputPath);
             if (string.IsNullOrWhiteSpace(fileName))
-                return CreateFailureCompletion(job, $"Save failed: {primaryException.Message} (invalid output file name).");
+                return CreateFailureCompletion(job, Loc.Tf("capture.err.save_failed_invalid_name", primaryException.Message));
 
             var fallbackPath = Path.Combine(fallbackDirectory, fileName);
             var fallbackRawPath = job.RawFrame is not null
@@ -321,7 +323,7 @@ internal sealed class AsyncCaptureSaveQueue : IDisposable
         {
             return CreateFailureCompletion(
                 job,
-                $"Save failed: {primaryException.Message} Fallback retry failed: {fallbackException.Message}");
+                Loc.Tf("capture.err.save_failed_fallback_failed", primaryException.Message, fallbackException.Message));
         }
     }
 
@@ -330,7 +332,7 @@ internal sealed class AsyncCaptureSaveQueue : IDisposable
         CaptureSaveOutcome outcome,
         bool usedFallbackDirectory)
     {
-        var fileSize = outcome.FileSizeBytes > 0 ? outcome.FileSizeBytes : TryGetFileSize(outcome.OutputPath);
+        var fileSize = outcome.FileSizeBytes > 0 ? outcome.FileSizeBytes : CapturePathService.TryGetFileSize(outcome.OutputPath);
         return new CaptureSaveCompletion(
             Succeeded: true,
             OutputPath: outcome.OutputPath,
@@ -346,20 +348,6 @@ internal sealed class AsyncCaptureSaveQueue : IDisposable
             PresetName: job.PresetName ?? job.Metadata?.PresetName,
             CapturedAtUtc: job.Metadata?.CapturedAtUtc ?? DateTimeOffset.UtcNow,
             Thumbnail: outcome.Thumbnail);
-    }
-
-    private static long TryGetFileSize(string? path)
-    {
-        try
-        {
-            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
-                return new FileInfo(path).Length;
-        }
-        catch
-        {
-        }
-
-        return 0L;
     }
 
     private void CompleteJob(QueuedJob entry, CaptureSaveCompletion completion)

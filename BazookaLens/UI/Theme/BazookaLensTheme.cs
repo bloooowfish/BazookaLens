@@ -101,12 +101,6 @@ internal static class BazookaLensTheme
     public static readonly Vector4 PillBorder = new(1f, 1f, 1f, 0.18f);
     public static readonly Vector4 BackdropVeil = new(0f, 0f, 0f, 0.62f);
 
-    // Floating toolbar controls.
-    public static readonly Vector4 ToolbarButtonFill = ControlFill;
-    public static readonly Vector4 ToolbarButtonHovered = ControlHovered;
-    public static readonly Vector4 ToolbarButtonActive = ControlActive;
-    public static readonly Vector4 ToolbarActivePresetFill = new(0.095f, 0.380f, 0.396f, 0.96f);
-
     // Crop frame, handles, snap guide, and dual-stroke guide shadow.
     public static readonly Vector4 FrameBorder = new(0.145f, 0.780f, 0.808f, 1f);
     public static readonly Vector4 FrameBorderPreview = new(0.145f, 0.780f, 0.808f, 0.85f);

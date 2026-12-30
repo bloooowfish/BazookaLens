@@ -25,21 +25,6 @@ internal sealed class RuntimeStatusService
         return sb.ToString();
     }
 
-    public string BuildDiagnosticsSummary(
-        int viewportWidth,
-        int viewportHeight,
-        ReShadeDiagnosticsSnapshot reShade,
-        Configuration configuration)
-    {
-        return BuildRedactedDiagnosticReport(
-            viewportWidth,
-            viewportHeight,
-            reShade,
-            configuration,
-            runtimeStatusBlock: null,
-            pluginVersion: null);
-    }
-
     public string BuildRedactedDiagnosticReport(
         int viewportWidth,
         int viewportHeight,

@@ -11,8 +11,6 @@ namespace BazookaLens.Capture;
 
 internal sealed class CaptureCoordinator
 {
-    internal const string ReShadeFinishEffectsSource = "ReShadeFinishEffects";
-
     private readonly SemaphoreSlim operationGate = new(1, 1);
     private readonly object uiTransactionLock = new();
     private readonly ViewportCaptureService viewportCaptureService;
@@ -160,7 +158,7 @@ internal sealed class CaptureCoordinator
                         if (originalOptions.Region is { } sourceRegion)
                         {
                             if (source.Width == 0 || source.Height == 0 || source.Width > int.MaxValue || source.Height > int.MaxValue)
-                                throw new InvalidOperationException($"Capture source {source.Width}x{source.Height} exceeds supported viewport dimensions.");
+                                throw new InvalidOperationException(Loc.Tf("capture.err.source_exceeds_bounds", source.Width, source.Height));
 
                             _ = sourceRegion.ToUv((int)source.Width, (int)source.Height);
                             var boundedCaptureOptions = CreateScaledCaptureOptions(originalOptions, target);
@@ -204,7 +202,7 @@ internal sealed class CaptureCoordinator
                             }).ConfigureAwait(false);
                             var reached = await ResizeProbeService.WaitForPresentationTargetAsync(target, acquireToken).ConfigureAwait(false);
                             if (!reached.Reached)
-                                throw new InvalidOperationException($"Capture resolution {target.Width}x{target.Height} was not reached. No image was saved.");
+                                throw new InvalidOperationException(Loc.Tf("capture.err.target_not_reached", target.Width, target.Height));
                             var willTryPostEffects = ReShadePostEffectsCapturePolicy.ShouldTryPostEffectsCaptureWithoutResize(
                                 originalOptions.Timing,
                                 this.reShadeEventBridge.IsActive);
@@ -216,7 +214,7 @@ internal sealed class CaptureCoordinator
                                 stableTicks,
                                 acquireToken).ConfigureAwait(false);
                             if (!settled.Ready)
-                                throw new InvalidOperationException($"Capture resolution did not settle: {settled.State.ToSummary()}. No image was saved.");
+                                throw new InvalidOperationException(Loc.Tf("capture.err.target_not_settled", settled.State.ToSummary()));
                         }
                         await this.viewportCaptureService.ValidateOptionsAsync(captureOptions, acquireToken).ConfigureAwait(false);
                         if (ReShadePostEffectsCapturePolicy.ShouldTryPostEffectsCaptureWithoutResize(originalOptions.Timing, this.reShadeEventBridge.IsActive))
@@ -280,7 +278,7 @@ internal sealed class CaptureCoordinator
                                     request,
                                     ReShadePostEffectsCapturePolicy.CaptureTimeout,
                                     acquireToken).ConfigureAwait(false);
-                                captureSource = ReShadeFinishEffectsSource;
+                                captureSource = ViewportCaptureService.ReShadeFinishEffectsSource;
                                 shutterFired = true;
                                 this.NotifyShutterCaptured();
 
@@ -320,7 +318,7 @@ internal sealed class CaptureCoordinator
                                     ScaledCaptureTimingPolicy.PresentationStableTicks,
                                     acquireToken).ConfigureAwait(false);
                                 if (!fallbackSettled.Ready)
-                                    throw new InvalidOperationException($"Capture resolution did not settle: {fallbackSettled.State.ToSummary()}. No image was saved.");
+                                    throw new InvalidOperationException(Loc.Tf("capture.err.target_not_settled", fallbackSettled.State.ToSummary()));
                             }
                         }
                         if (originalOptions.ExtraWaitFrames > 0)
@@ -345,7 +343,7 @@ internal sealed class CaptureCoordinator
                 },
                 async () =>
                 {
-                    var warnings = new System.Collections.Generic.List<string>();
+                    var warnings = new List<string>();
                     if (resized && source is not null)
                     {
                         try
@@ -396,7 +394,7 @@ internal sealed class CaptureCoordinator
                     completedRecovery = recovery;
                     PluginServices.Log.Information("Capture operation {OperationId} recovery: {Recovery}", operationId, recovery.Summary);
                     if (recovery.HasWarnings)
-                        PluginServices.ChatGui.PrintError($"Bazooka Lens recovery: {recovery.Summary}");
+                        PluginServices.ChatGui.PrintError(Loc.Tf("chat.recovery", recovery.Summary));
                     return recovery;
                 },
                 async (frames, recovery) =>
@@ -469,7 +467,7 @@ internal sealed class CaptureCoordinator
                             operationId);
                     }
 
-                    this.progressState?.SetStage(CaptureProgressStage.SavingImage, "Saving image...");
+                    this.progressState?.SetStage(CaptureProgressStage.SavingImage, Loc.T("hud.detail.saving_image"));
                     var output = await this.viewportCaptureService
                         .SaveRawFrameAsync(rawFrame, saveTarget, jpegQuality, unloadToken, metadata)
                         .ConfigureAwait(false);
@@ -535,7 +533,7 @@ internal sealed class CaptureCoordinator
     private static CaptureOptions CreateScaledCaptureOptions(CaptureOptions options, ResizeProbeTarget target)
     {
         if (target.Width == 0 || target.Height == 0 || target.Width > int.MaxValue || target.Height > int.MaxValue)
-            throw new InvalidOperationException($"Scaled capture target {target.Width}x{target.Height} exceeds supported viewport dimensions.");
+            throw new InvalidOperationException(Loc.Tf("capture.err.target_exceeds_bounds", target.Width, target.Height));
 
         var scaledRegion = options.Region?.ScaleWithin(options.Scale, (int)target.Width, (int)target.Height);
         return options with
@@ -548,7 +546,7 @@ internal sealed class CaptureCoordinator
     private static void ValidateCaptureRegionAgainstTarget(CaptureOptions options, ResizeProbeTarget target)
     {
         if (target.Width > int.MaxValue || target.Height > int.MaxValue)
-            throw new InvalidOperationException($"Scaled capture target {target.Width}x{target.Height} exceeds supported viewport dimensions.");
+            throw new InvalidOperationException(Loc.Tf("capture.err.target_exceeds_bounds", target.Width, target.Height));
 
         _ = options.Region?.ToUv((int)target.Width, (int)target.Height);
     }
@@ -598,7 +596,7 @@ internal sealed class CaptureCoordinator
         }
         catch (Exception ex)
         {
-            throw new InvalidOperationException("ReShade was detected, but its capture bridge could not start. No image was saved. See /blens reshade-status.", ex);
+            throw new InvalidOperationException(Loc.T("capture.err.reshade_bridge_failed"), ex);
         }
     }
 
@@ -671,7 +669,7 @@ internal sealed class CaptureCoordinator
 
                         var started = this.uiVisibilityController.TryBeginHideGameUi(out var error);
                         if (!started)
-                            throw new InvalidOperationException(error ?? "Failed to hide game UI.");
+                            throw new InvalidOperationException(error ?? Loc.T("capture.err.hide_ui_failed"));
                     }
 
                     PluginServices.Log.Information("Capture operation {OperationId} hid game UI.", operationId);
@@ -688,19 +686,6 @@ internal sealed class CaptureCoordinator
             CaptureUiHideTimingPolicy.GameUiHidePresentationDelayTicks);
 
         return hidden;
-    }
-
-    private async Task RestoreUiBestEffortAsync(long operationId)
-    {
-        try
-        {
-            await this.RestoreUiOnFrameworkThreadAsync().ConfigureAwait(false);
-            PluginServices.Log.Information("Capture operation {OperationId} restored game UI.", operationId);
-        }
-        catch (Exception ex)
-        {
-            PluginServices.Log.Warning(ex, "Capture operation {OperationId} failed to restore game UI.", operationId);
-        }
     }
 
     private Task RestoreUiOnFrameworkThreadAsync(CancellationToken cancellationToken = default)
@@ -729,7 +714,7 @@ internal sealed class CaptureCoordinator
         lock (this.uiTransactionLock)
         {
             if (!this.uiVisibilityController.TryRestoreGameUi(out var error))
-                throw new InvalidOperationException(error ?? "Failed to restore game UI.");
+                throw new InvalidOperationException(error ?? Loc.T("capture.err.restore_ui_failed"));
         }
     }
 

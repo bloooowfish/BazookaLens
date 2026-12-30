@@ -532,7 +532,7 @@ internal static class SettingsSectionsRenderer
             OutputWidth: summary.OutputWidth,
             OutputHeight: summary.OutputHeight,
             Scale: summary.Scale,
-            ZoneName: "Limsa Lominsa",
+            ZoneName: Loc.T("settings.template.sample_zone"),
             PresetName: string.IsNullOrWhiteSpace(activePreset) ? "StudioPreset.ini" : activePreset,
             Timestamp: DateTimeOffset.Now);
         var preview = CapturePathTemplate.RenderPreview(

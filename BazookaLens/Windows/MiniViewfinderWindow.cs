@@ -263,7 +263,7 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
             ImGui.SameLine();
             BazookaLensTheme.DrawVerticalDivider(uiScale);
             ImGui.SameLine();
-            this.DrawWindowActions(uiScale);
+            this.DrawWindowActions();
         }
         else
         {
@@ -282,7 +282,7 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
             ImGui.SameLine();
             BazookaLensTheme.DrawVerticalDivider(uiScale);
             ImGui.SameLine();
-            this.DrawWindowActions(uiScale);
+            this.DrawWindowActions();
         }
 
         var winPos = ImGui.GetWindowPos();
@@ -658,7 +658,7 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
             var tip = summary.BlockingError
                 ?? summary.TargetCapNotice
                 ?? summary.SizeWarning
-                ?? $"{summary.OutputWidth}x{summary.OutputHeight} ({summary.AspectRatioText})";
+                ?? $"{summary.OutputWidth}\u00D7{summary.OutputHeight} ({summary.AspectRatioText})";
             ImGui.SetTooltip(tip);
         }
 
@@ -844,7 +844,7 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
             ImGui.SetTooltip($"{status.ShortLabel}\n{status.DetailTooltip}");
     }
 
-    private void DrawWindowActions(float uiScale)
+    private void DrawWindowActions()
     {
         var btnSize = new Vector2(ImGui.GetFrameHeight(), ImGui.GetFrameHeight());
         if (BazookaLensTheme.DrawIconButton("MiniExpandToMain", FontAwesomeIcon.ExpandAlt, btnSize))
@@ -857,6 +857,5 @@ internal sealed class MiniViewfinderWindow : Window, IDisposable
             this.IsOpen = false;
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip(Loc.T("mini.tooltip.close"));
-        _ = uiScale;
     }
 }
