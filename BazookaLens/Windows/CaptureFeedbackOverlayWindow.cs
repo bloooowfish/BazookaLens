@@ -5,6 +5,7 @@ using BazookaLens.Localization;
 using BazookaLens.UI;
 using BazookaLens.UI.Theme;
 using Dalamud.Bindings.ImGui;
+using Dalamud.Interface.ManagedFontAtlas;
 using Dalamud.Interface.Windowing;
 
 namespace BazookaLens.Windows;
@@ -38,6 +39,7 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
     private readonly Func<bool>? isReShadeActiveProvider;
     private readonly Func<bool> reducedMotionProvider;
     private readonly CountdownController? countdownController;
+    private readonly IFontHandle? hudFontHandle;
 
     public CaptureFeedbackOverlayWindow(
         CaptureProgressState progressState,
@@ -50,7 +52,8 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
         Func<Guid, ImTextureID?>? toastThumbnailProvider = null,
         Func<bool>? isReShadeActiveProvider = null,
         Func<bool>? reducedMotionProvider = null,
-        CountdownController? countdownController = null)
+        CountdownController? countdownController = null,
+        IFontHandle? hudFontHandle = null)
         : base(
             "Bazooka Lens Capture Feedback###BazookaLensCaptureFeedback",
             ImGuiWindowFlags.NoDecoration |
@@ -77,6 +80,7 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
         this.isReShadeActiveProvider = isReShadeActiveProvider;
         this.reducedMotionProvider = reducedMotionProvider ?? ReadShouldUseReducedMotion;
         this.countdownController = countdownController;
+        this.hudFontHandle = hudFontHandle;
 
         this.ShowCloseButton = false;
         this.RespectCloseHotkey = false;
@@ -151,7 +155,7 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
                 now,
                 this.cancelShortcutLabelProvider?.Invoke(),
                 this.isReShadeActiveProvider?.Invoke());
-            DrawProgressHud(
+            this.DrawProgressHud(
                 drawList,
                 viewportPos,
                 viewportSize,
@@ -171,7 +175,7 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
                 Subtext: null,
                 CancelHint: cancelHint,
                 DeterminateProgress: countdown.ProgressFraction);
-            DrawProgressHud(
+            this.DrawProgressHud(
                 drawList,
                 viewportPos,
                 viewportSize,
@@ -321,7 +325,7 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
         }
     }
 
-    private static void DrawProgressHud(
+    private void DrawProgressHud(
         ImDrawListPtr drawList,
         Vector2 viewportPos,
         Vector2 viewportSize,
@@ -340,29 +344,82 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
         var maxContentWidth = MathF.Max(140f * geometryScale, maxPillWidth - (scaledPadding.X * 2f));
         var minContentWidth = MathF.Min(MinPillContentWidth * geometryScale, maxContentWidth);
 
-        // SetWindowFontScale receives viewportScale ONLY (ImGui already applies GlobalScale to fonts).
-        ImGui.SetWindowFontScale(fontWindowScale);
+        var defaultFont = ImGui.GetFont();
+        var defaultFontSize = ImGui.GetFontSize();
+        var targetFontSize = defaultFontSize * fontWindowScale;
+        var targetStepperFontSize = targetFontSize * 0.88f;
+
+        IDisposable? highResFontScope = null;
+        var highResFont = default(ImFontPtr);
+        var highResNativeSize = 0f;
+        var highResReady = false;
+        if (fontWindowScale >= HudFontGlyphRangeBuilder.MinViewportScaleForHighRes &&
+            this.hudFontHandle is { Available: true } fontHandle)
+        {
+            highResFontScope = fontHandle.Push();
+            highResFont = ImGui.GetFont();
+            highResNativeSize = ImGui.GetFontSize();
+            highResReady = !highResFont.IsNull && highResNativeSize > defaultFontSize * 1.1f;
+        }
+
         try
         {
-            var font = ImGui.GetFont();
-            var fontSize = ImGui.GetFontSize();
-            var stepperFontSize = fontSize * 0.88f;
             var hasStepper = viewModel.Steps.Count > 0;
-            var stepperWidth = hasStepper ? MeasureStepperWidth(viewModel.Steps, stepperFontSize, fontSize) : 0f;
-            var stepperHeight = hasStepper ? MathF.Ceiling(stepperFontSize) : 0f;
+            var (stepperFont, stepperNativeSize) = SelectStepperFont(
+                highResReady,
+                highResFont,
+                highResNativeSize,
+                defaultFont,
+                defaultFontSize,
+                viewModel.Steps);
+            var (headlineFont, headlineNativeSize) = SelectFont(
+                highResReady,
+                highResFont,
+                highResNativeSize,
+                defaultFont,
+                defaultFontSize,
+                viewModel.Headline);
+            var (subtextFont, subtextNativeSize) = SelectFont(
+                highResReady,
+                highResFont,
+                highResNativeSize,
+                defaultFont,
+                defaultFontSize,
+                viewModel.Subtext);
+            var (cancelHintFont, cancelHintNativeSize) = SelectFont(
+                highResReady,
+                highResFont,
+                highResNativeSize,
+                defaultFont,
+                defaultFontSize,
+                viewModel.CancelHint);
 
-            var headlineSize = MeasureText(viewModel.Headline, maxContentWidth);
-            var subtextSize = viewModel.Subtext is not null ? MeasureText(viewModel.Subtext, maxContentWidth) : Vector2.Zero;
-            var cancelHintSize = viewModel.CancelHint is not null ? MeasureText(viewModel.CancelHint, maxContentWidth) : Vector2.Zero;
+            var stepperWidth = hasStepper
+                ? MeasureStepperWidth(viewModel.Steps, stepperFont, stepperNativeSize, targetStepperFontSize)
+                : 0f;
+            var stepperHeight = hasStepper ? MathF.Ceiling(targetStepperFontSize) : 0f;
+
+            var headlineSize = MeasureTextWithFont(headlineFont, headlineNativeSize, targetFontSize, viewModel.Headline, maxContentWidth);
+            var subtextSize = viewModel.Subtext is not null
+                ? MeasureTextWithFont(subtextFont, subtextNativeSize, targetFontSize, viewModel.Subtext, maxContentWidth)
+                : Vector2.Zero;
+            var cancelHintSize = viewModel.CancelHint is not null
+                ? MeasureTextWithFont(cancelHintFont, cancelHintNativeSize, targetFontSize, viewModel.CancelHint, maxContentWidth)
+                : Vector2.Zero;
+
             var desiredWidth = MathF.Ceiling(MathF.Max(
                 MathF.Max(stepperWidth, headlineSize.X),
                 MathF.Max(subtextSize.X, cancelHintSize.X))) + (4f * geometryScale);
             var contentWidth = Math.Clamp(desiredWidth, minContentWidth, maxContentWidth);
             if (contentWidth < maxContentWidth)
             {
-                headlineSize = MeasureText(viewModel.Headline, contentWidth);
-                subtextSize = viewModel.Subtext is not null ? MeasureText(viewModel.Subtext, contentWidth) : Vector2.Zero;
-                cancelHintSize = viewModel.CancelHint is not null ? MeasureText(viewModel.CancelHint, contentWidth) : Vector2.Zero;
+                headlineSize = MeasureTextWithFont(headlineFont, headlineNativeSize, targetFontSize, viewModel.Headline, contentWidth);
+                subtextSize = viewModel.Subtext is not null
+                    ? MeasureTextWithFont(subtextFont, subtextNativeSize, targetFontSize, viewModel.Subtext, contentWidth)
+                    : Vector2.Zero;
+                cancelHintSize = viewModel.CancelHint is not null
+                    ? MeasureTextWithFont(cancelHintFont, cancelHintNativeSize, targetFontSize, viewModel.CancelHint, contentWidth)
+                    : Vector2.Zero;
             }
 
             var headlineHeight = MathF.Ceiling(headlineSize.Y);
@@ -400,11 +457,11 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
             var cursor = pillMin + scaledPadding;
             if (hasStepper)
             {
-                DrawStepperRow(drawList, font, stepperFontSize, fontSize, cursor, viewModel.Steps);
+                DrawStepperRow(drawList, stepperFont, stepperNativeSize, targetStepperFontSize, cursor, viewModel.Steps);
                 cursor.Y += stepperHeight + gapAfterStepper;
             }
 
-            drawList.AddText(font, fontSize, cursor, ImGui.GetColorU32(BazookaLensTheme.PrimaryText), viewModel.Headline, contentWidth);
+            drawList.AddText(headlineFont, targetFontSize, cursor, ImGui.GetColorU32(BazookaLensTheme.PrimaryText), viewModel.Headline, contentWidth);
 
             cursor.Y += headlineHeight + gapAfterHeadline;
             var barMin = cursor;
@@ -414,7 +471,7 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
             if (viewModel.Subtext is not null)
             {
                 cursor.Y += scaledBarHeight + gapAfterProgressBar;
-                drawList.AddText(font, fontSize, cursor, ImGui.GetColorU32(BazookaLensTheme.MutedText), viewModel.Subtext, contentWidth);
+                drawList.AddText(subtextFont, targetFontSize, cursor, ImGui.GetColorU32(BazookaLensTheme.MutedText), viewModel.Subtext, contentWidth);
             }
 
             if (viewModel.CancelHint is not null)
@@ -423,7 +480,7 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
                     ? subtextHeight + gapBeforeCancelHint
                     : scaledBarHeight + gapAfterProgressBar;
                 var hintColor = BazookaLensTheme.ScaleAlpha(BazookaLensTheme.MutedText, 0.85f);
-                drawList.AddText(font, fontSize, cursor, ImGui.GetColorU32(hintColor), viewModel.CancelHint, contentWidth);
+                drawList.AddText(cancelHintFont, targetFontSize, cursor, ImGui.GetColorU32(hintColor), viewModel.CancelHint, contentWidth);
             }
 
             drawList.PopClipRect();
@@ -431,25 +488,104 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
         finally
         {
             ImGui.SetWindowFontScale(1f);
+            highResFontScope?.Dispose();
+        }
+    }
+
+    private static (ImFontPtr Font, float NativeSize) SelectStepperFont(
+        bool highResReady,
+        ImFontPtr highResFont,
+        float highResNativeSize,
+        ImFontPtr defaultFont,
+        float defaultNativeSize,
+        System.Collections.Generic.IReadOnlyList<CaptureProgressStep> steps)
+    {
+        if (!highResReady || !CanRenderText(highResFont, StepSeparator))
+            return (defaultFont, defaultNativeSize);
+
+        for (var i = 0; i < steps.Count; i++)
+        {
+            if (!CanRenderText(highResFont, steps[i].Label))
+                return (defaultFont, defaultNativeSize);
+        }
+
+        return (highResFont, highResNativeSize);
+    }
+
+    private static (ImFontPtr Font, float NativeSize) SelectFont(
+        bool highResReady,
+        ImFontPtr highResFont,
+        float highResNativeSize,
+        ImFontPtr defaultFont,
+        float defaultNativeSize,
+        string? text)
+    {
+        if (!highResReady || !CanRenderText(highResFont, text))
+            return (defaultFont, defaultNativeSize);
+
+        return (highResFont, highResNativeSize);
+    }
+
+    private static unsafe bool CanRenderText(ImFontPtr font, string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+            return true;
+
+        if (!HudFontGlyphRangeBuilder.SupportsText(text))
+            return false;
+
+        for (var i = 0; i < text.Length; i++)
+        {
+            var ch = text[i];
+            if (ch <= ' ' || char.IsControl(ch))
+                continue;
+
+            if (font.FindGlyphNoFallback(ch) is null)
+                return false;
+        }
+
+        return true;
+    }
+
+    private static Vector2 MeasureTextWithFont(
+        ImFontPtr font,
+        float nativeSize,
+        float targetSize,
+        string text,
+        float wrapWidth)
+    {
+        if (string.IsNullOrEmpty(text))
+            return Vector2.Zero;
+
+        ImGui.PushFont(font);
+        ImGui.SetWindowFontScale(HudFontGlyphRangeBuilder.ComputeRenderWindowFontScale(targetSize, nativeSize));
+        try
+        {
+            return ImGui.CalcTextSize(text, false, wrapWidth);
+        }
+        finally
+        {
+            ImGui.SetWindowFontScale(1f);
+            ImGui.PopFont();
         }
     }
 
     private static float MeasureStepperWidth(
         System.Collections.Generic.IReadOnlyList<CaptureProgressStep> steps,
-        float stepperFontSize,
-        float baseFontSize)
+        ImFontPtr font,
+        float nativeSize,
+        float targetFontSize)
     {
-        if (steps.Count == 0 || baseFontSize <= 0f)
+        if (steps.Count == 0 || nativeSize <= 0f)
             return 0f;
 
-        var scaleRatio = stepperFontSize / baseFontSize;
-        var sepWidth = ImGui.CalcTextSize(StepSeparator).X * scaleRatio;
+        var sepWidth = MeasureTextWithFont(font, nativeSize, targetFontSize, StepSeparator, wrapWidth: 0f).X;
         var total = 0f;
         for (var i = 0; i < steps.Count; i++)
         {
             if (i > 0)
                 total += sepWidth;
-            total += ImGui.CalcTextSize(steps[i].Label).X * scaleRatio;
+            total += MeasureTextWithFont(font, nativeSize, targetFontSize, steps[i].Label, wrapWidth: 0f).X;
         }
 
         return total;
@@ -458,13 +594,12 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
     private static void DrawStepperRow(
         ImDrawListPtr drawList,
         ImFontPtr font,
-        float stepperFontSize,
-        float baseFontSize,
+        float nativeSize,
+        float targetFontSize,
         Vector2 startPos,
         System.Collections.Generic.IReadOnlyList<CaptureProgressStep> steps)
     {
-        var scaleRatio = baseFontSize > 0f ? stepperFontSize / baseFontSize : 1f;
-        var sepWidth = ImGui.CalcTextSize(StepSeparator).X * scaleRatio;
+        var sepWidth = MeasureTextWithFont(font, nativeSize, targetFontSize, StepSeparator, wrapWidth: 0f).X;
         var sepColor = ImGui.GetColorU32(BazookaLensTheme.ScaleAlpha(BazookaLensTheme.MutedText, 0.45f));
         var x = startPos.X;
 
@@ -472,7 +607,7 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
         {
             if (i > 0)
             {
-                drawList.AddText(font, stepperFontSize, new Vector2(x, startPos.Y), sepColor, StepSeparator);
+                drawList.AddText(font, targetFontSize, new Vector2(x, startPos.Y), sepColor, StepSeparator);
                 x += sepWidth;
             }
 
@@ -483,8 +618,8 @@ internal sealed class CaptureFeedbackOverlayWindow : Window, IDisposable
                 CaptureStepStatus.Completed => BazookaLensTheme.SuccessText,
                 _ => BazookaLensTheme.ScaleAlpha(BazookaLensTheme.MutedText, 0.50f),
             };
-            drawList.AddText(font, stepperFontSize, new Vector2(x, startPos.Y), ImGui.GetColorU32(stepColorVec), step.Label);
-            x += ImGui.CalcTextSize(step.Label).X * scaleRatio;
+            drawList.AddText(font, targetFontSize, new Vector2(x, startPos.Y), ImGui.GetColorU32(stepColorVec), step.Label);
+            x += MeasureTextWithFont(font, nativeSize, targetFontSize, step.Label, wrapWidth: 0f).X;
         }
     }
 

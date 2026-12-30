@@ -12,8 +12,11 @@ using BazookaLens.UI;
 using BazookaLens.UI.Actions;
 using BazookaLens.UI.State;
 using BazookaLens.Windows;
+using Dalamud;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Game.Command;
+using Dalamud.Interface;
+using Dalamud.Interface.ManagedFontAtlas;
 using Dalamud.Interface.Textures;
 using Dalamud.Interface.Textures.TextureWraps;
 using Dalamud.Interface.Windowing;
@@ -97,6 +100,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly FramingPreviewOverlayWindow framingPreviewOverlayWindow;
     private readonly ShortcutCaptureOverlayWindow shortcutCaptureOverlayWindow;
     private readonly CaptureFeedbackOverlayWindow captureFeedbackOverlayWindow;
+    private readonly IFontHandle? hudHighResFontHandle;
     private int cachedViewportWidth = 1920;
     private int cachedViewportHeight = 1080;
     private volatile bool disposing;
@@ -216,6 +220,7 @@ public sealed class Plugin : IDalamudPlugin
             this.configuration,
             this.ownUiSuppressionController,
             this.captureUiState);
+        this.hudHighResFontHandle = CreateHudHighResFontHandle(PluginInterface.UiBuilder);
         this.captureFeedbackOverlayWindow = new CaptureFeedbackOverlayWindow(
             this.captureProgressState,
             () => this.configuration.ShowCaptureProgressHud,
@@ -226,7 +231,8 @@ public sealed class Plugin : IDalamudPlugin
             showToastThumbnailProvider: () => this.configuration.ShowToastThumbnail,
             toastThumbnailProvider: this.TryGetToastThumbnailHandle,
             isReShadeActiveProvider: () => this.reShadeEventBridge.IsActive,
-            countdownController: this.countdownController);
+            countdownController: this.countdownController,
+            hudFontHandle: this.hudHighResFontHandle);
 
         this.settingsWindow = new SettingsWindow(
             this.configuration,
@@ -340,6 +346,34 @@ public sealed class Plugin : IDalamudPlugin
         this.reShadeEventBridge.TriggerBackgroundProbe();
 
         Log.Information("Bazooka Lens initialized and command registered: {CommandName}", CommandName);
+    }
+
+    private static IFontHandle? CreateHudHighResFontHandle(IUiBuilder uiBuilder)
+    {
+        try
+        {
+            var glyphRanges = HudFontGlyphRangeBuilder.BuildImGuiGlyphRanges();
+            return uiBuilder.FontAtlas.NewDelegateFontHandle(e => e.OnPreBuild(tk =>
+            {
+                var sizePx = HudFontGlyphRangeBuilder.ComputeBakedFontSizePx(uiBuilder.FontDefaultSizePx);
+                tk.AddDalamudAssetFont(
+                    DalamudAsset.NotoSansCjkRegular,
+                    new SafeFontConfig
+                    {
+                        FontNo = 3, // Korean Noto Sans CJK (includes ASCII, punctuation, and Hangul)
+                        SizePx = sizePx,
+                        OversampleH = 2,
+                        OversampleV = 1,
+                        PixelSnapH = false,
+                        GlyphRanges = glyphRanges,
+                    });
+            }));
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Failed to initialize high-resolution HUD font; falling back to default font.");
+            return null;
+        }
     }
 
     private void ToggleMainUi() => this.mainWindow.Toggle();
@@ -826,6 +860,14 @@ public sealed class Plugin : IDalamudPlugin
         this.framingPreviewOverlayWindow.Dispose();
         this.shortcutCaptureOverlayWindow.Dispose();
         this.captureFeedbackOverlayWindow.Dispose();
+        try
+        {
+            this.hudHighResFontHandle?.Dispose();
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Best-effort HUD high-resolution font disposal failed.");
+        }
 
         try
         {
